@@ -4,7 +4,7 @@ AudioStack Link runs on the studio PC. It takes the sound of one audio device an
 
 It is one small Windows program, with one installer. It uses ffmpeg to capture, encode and send; the installer brings that along.
 
-> **Status: first version.** The streaming core is tested end to end on Linux against ffmpeg and against Liquidsoap, the software the server uses. The Windows-only parts (tray icon, Windows service, start with Windows, the DirectShow device list) compile, but have not been run on a Windows PC yet. Try it on one PC before you rely on it.
+> **Status: first version.** The streaming core is tested end to end on Linux against ffmpeg and against Liquidsoap, the software the server uses. On Windows, every change is tested by a machine: it installs the program with the installer on Windows Server, streams the test tone, runs it as a service, updates it and removes it. That machine has no sound cards and nobody looking at it. So the tray icon, start with Windows and real sound cards have not been tried yet. Try it on one PC before you rely on it.
 
 ## Install
 

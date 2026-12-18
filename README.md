@@ -218,7 +218,7 @@ Good to know:
 
 ## Known limits
 
-- **Windows client**: the streaming core is tested against this server. The Windows-only parts (tray icon, Windows service, the device list) compile but have not been run on a Windows PC yet.
+- **Windows client**: the streaming core is tested against this server. CI installs the program on Windows Server and streams a test tone there, as a program and as a service. That machine has no sound cards and nobody looking at it: the tray icon and real sound cards have not been tried yet.
 - **Restarts without disconnecting listeners** cover MP3 and AAC mounts. Listeners on Opus, Vorbis and FLAC mounts, and HLS players, are interrupted for the few seconds a station restart takes.
 - **Icecast configuration reloads** make Icecast refuse new connections for an instant. The proxy retries, so listeners who come through it do not notice. A player that connects straight to port 8000 at that moment has to retry.
 - **Port 8000** is closed to the outside by default. If you open it (`ICECAST_BIND=0.0.0.0`), listeners who use it over IPv6 are logged with an internal address.
