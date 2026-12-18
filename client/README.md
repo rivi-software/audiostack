@@ -2,22 +2,35 @@
 
 AudioStack Link runs on the studio PC. It takes the sound of one audio device and sends it to the AudioStack server over SRT. When the connection drops, it reconnects by itself, for as long as it runs.
 
-It is one small Windows program. It uses ffmpeg to capture, encode and send.
+It is one small Windows program, with one installer. It uses ffmpeg to capture, encode and send; the installer brings that along.
 
 > **Status: first version.** The streaming core is tested end to end on Linux against ffmpeg and against Liquidsoap, the software the server uses. The Windows-only parts (tray icon, Windows service, start with Windows, the DirectShow device list) compile, but have not been run on a Windows PC yet. Try it on one PC before you rely on it.
 
 ## Install
 
-You need Windows 10 or 11, 64-bit.
+You need Windows 10 or 11, 64-bit, and an account that may install software.
 
-1. Copy the folder with `audiostack-link.exe` and `fetch-ffmpeg.ps1` to the studio PC, for example to `C:\AudioStack Link`.
-2. Get ffmpeg. Right-click `fetch-ffmpeg.ps1` and choose **Run with PowerShell**. It downloads about 200 MB and keeps only `ffmpeg.exe`, next to the program. If Windows blocks the script, run this in the folder instead:
+1. Get `AudioStack-Link-Setup-<version>.exe`. It is on the [releases page](https://github.com/rivi-software/audiostack/releases) of AudioStack; the person who runs your AudioStack server can also send it to you. It is about 45 MB and holds everything: the program and ffmpeg.
+2. Run it. The installer is not signed, so Windows may say "Windows protected your PC". Choose **More info**, then **Run anyway**.
+3. Click through the pages. Leave **Run as a Windows service** off, unless the PC must stream with nobody signed in (see [below](#run-as-a-windows-service)).
+4. On the last page, leave **Open AudioStack Link** ticked and click **Finish**. A round icon appears in the tray, near the clock. The first time, the settings page opens in your browser. You can always open it again: click the tray icon, or go to <http://127.0.0.1:8765>.
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\fetch-ffmpeg.ps1
-   ```
+The program is now in `C:\Program Files\AudioStack Link`, and in the Start menu.
 
-3. Double-click `audiostack-link.exe`. A round icon appears in the tray, near the clock. The first time, the settings page opens in your browser. You can always open it again: click the tray icon, or go to <http://127.0.0.1:8765>.
+**To update**, run the installer of the newer version. It stops the program for a moment, replaces it, and keeps your settings. A PC that runs the service keeps the service.
+
+**To remove it**, use Windows Settings, Apps, Installed apps. Your settings are kept.
+
+**To install on many PCs**, the installer also runs without pages, from a terminal opened with **Run as administrator**:
+
+```
+AudioStack-Link-Setup-1.2.0.exe /S              the program
+AudioStack-Link-Setup-1.2.0.exe /S /SERVICE     the program and the Windows service
+```
+
+Follow it with `audiostack-link.exe import` (see [Command line](#command-line)) to load the server settings.
+
+On **Linux and macOS** there is no installer and no tray icon. The release has the program as a `.tar.gz` for each; it runs in a terminal and shows the same settings page. Install an ffmpeg that includes libsrt yourself.
 
 ## Set up
 
@@ -55,19 +68,21 @@ All presets send 48 kHz stereo.
 
 Use the service when the PC must stream without anyone signed in.
 
-Open a terminal with **Run as administrator**, go to the folder, and run:
+The easy way: tick **Run as a Windows service** in the installer. Run the installer again to change your mind: the tick box shows whether the service is there, and unticking it removes the service.
+
+By hand: open a terminal with **Run as administrator**, go to `C:\Program Files\AudioStack Link`, and run:
 
 ```
 audiostack-link.exe install
 ```
 
-This installs the service **AudioStack Link**, set to start with Windows, and starts it. There is no tray icon in this mode. The settings page is the same: <http://127.0.0.1:8765>.
+Either way you get the service **AudioStack Link**, set to start with Windows, and running. There is no tray icon in this mode. The settings page is the same: <http://127.0.0.1:8765>.
 
 To remove it: `audiostack-link.exe uninstall`. Your settings are kept.
 
 Good to know:
 
-- Run either the tray program or the service, not both. They need the same sound card and the same page address. `install` turns off the tray program's start with Windows for you. Quit the tray program before you install.
+- Run either the tray program or the service, not both. They need the same sound card and the same page address. `install` turns off the tray program's start with Windows for you. Quit the tray program before you run `install` by hand; the installer does that for you.
 - The program is built without a console window. So the terminal shows its prompt again before `install` has printed its messages. That is normal.
 - A service runs as the SYSTEM account. Some sound card drivers only work for a signed-in user. If the service finds no audio device, or gets no sound, use the tray program with start with Windows, and let Windows sign in automatically.
 
@@ -94,13 +109,14 @@ Options:
 
 | What | Where |
 | --- | --- |
+| Program | `C:\Program Files\AudioStack Link` |
 | Settings | `C:\ProgramData\AudioStack Link\config.json` |
 | Log | `C:\ProgramData\AudioStack Link\audiostack-link.log` (kept under 1 MB, one older file as `.old`) |
-| ffmpeg | `ffmpeg.exe` next to `audiostack-link.exe`. If there is none, the one on `PATH`. |
+| ffmpeg | `ffmpeg.exe` next to `audiostack-link.exe`, where the installer puts it. If there is none, the one on `PATH`. |
 
 ## Troubleshooting
 
-**"ffmpeg was not found"** or **"was built without SRT support"**. Run `fetch-ffmpeg.ps1`. Many ffmpeg downloads leave SRT out, so an ffmpeg you already have may not work.
+**"ffmpeg was not found"** or **"was built without SRT support"**. Run the installer again: it puts back the ffmpeg that belongs to the program. Many other ffmpeg downloads leave SRT out, so an ffmpeg you already have may not work.
 
 **"Could not connect to host:port"**. The server is down, the address is wrong, or a firewall blocks the port. SRT uses UDP. The studio's firewall must allow outgoing UDP to that port.
 
@@ -141,7 +157,22 @@ VERSION=1.2.0 ./build.sh                    # with a version number
 TARGETS="windows/amd64 linux/amd64" ./build.sh
 ```
 
-`build.sh` uses a local Go if there is one, and a `golang` container otherwise.
+`build.sh` uses a local Go if there is one, and a `golang` container otherwise. It gives the bare program. To try that on a Windows PC without the installer, copy the `dist` folder there and run `fetch-ffmpeg.ps1` once: it downloads an ffmpeg with SRT.
+
+### The installer
+
+```bash
+VERSION=1.2.0 ./build.sh && VERSION=1.2.0 installer/build.sh    # dist/AudioStack-Link-Setup-1.2.0.exe
+VERSION=1.2.0 ./release.sh                                      # everything a release holds, in dist/release
+```
+
+`installer/build.sh` needs `makensis` (the package is called `nsis`), `curl` and `unzip`. Without `makensis` it runs itself in a Debian container. The installer is made with [NSIS](https://nsis.sourceforge.io) from `installer/audiostack-link.nsi`.
+
+The ffmpeg inside is fixed in `installer/ffmpeg.env`: a download address and its checksum. Every installer of a version holds the same ffmpeg, and a newer ffmpeg only ships after someone changed that file. The file says how. The build is the LGPL one from [BtbN](https://github.com/BtbN/FFmpeg-Builds); its licence and where its source code is go into `LICENSES.txt`, next to the program.
+
+`installer/audiostack-link.ico` is the icon of the installer and of the Start menu shortcut. It is the "on air" tray icon as a file; `go test ./internal/icon -update` writes it again after the icon changed.
+
+On a pull request, on `main` and for a release, GitHub Actions builds all of this and tests the installer on Windows. See [the main README](../README.md#ci-and-releases).
 
 ### Tests
 
@@ -153,6 +184,8 @@ go test -race ./...
 The unit tests cover the settings and both import formats, the device list parser, the ffmpeg command line, the level meter, the tray icon file format, the settings page and its request checks, and the supervisor. The supervisor tests use small shell scripts in place of ffmpeg.
 
 `scripts/e2e.sh` is the end-to-end test. It runs the real program with the test tone against an ffmpeg SRT listener with a passphrase: connect, levels, every codec preset, a lost connection, a wrong passphrase. It needs Linux with ffmpeg, curl and jq, so run it in a container. The first lines of the script show how.
+
+`installer/test.ps1` tests the installer on a real Windows: install, stream the test tone with the installed ffmpeg to a listener on the same PC, set up the service, update while it runs, uninstall. It installs and removes the program for real, so it is for a machine you throw away afterwards, not for a studio PC.
 
 ## How it works
 
@@ -176,3 +209,4 @@ When ffmpeg stops for any reason, the program reads its last messages, turns the
 | `internal/meter` | Peak and RMS levels |
 | `internal/web` | Settings page and its JSON API |
 | `internal/icon` | Tray icons, drawn in code |
+| `installer` | The Windows installer, the ffmpeg it includes, and its test |

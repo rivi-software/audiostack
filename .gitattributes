@@ -1,0 +1,4 @@
+# The same line endings on every system. Windows would otherwise check the
+# test data and the shell scripts out with CRLF.
+* text=auto eol=lf
+*.ico binary
