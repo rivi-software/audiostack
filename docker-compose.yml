@@ -1,0 +1,170 @@
+# AudioStack: SRT ingest, emergency fallback, Icecast-KH and HLS distribution,
+# dashboard, and an HTTPS reverse proxy.
+#
+#   scripts/setup.sh          create .env (secrets, domain names)
+#   docker compose up -d --build
+#
+# Public ports: 80 and 443 (streams, and the dashboard when it has its own
+# host name), 8443 (the dashboard otherwise) and one UDP port per SRT input.
+# Linux only: the proxy uses the host's network.
+name: audiostack
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  # Reverse proxy. Obtains and renews the HTTPS certificates by itself.
+  #
+  # It uses the host's network instead of the container network: that way it
+  # sees every listener's own address, over IPv4 and IPv6 alike, which the
+  # listener statistics depend on. It listens on ports 80, 443 and, while the
+  # dashboard has no host name of its own, ADMIN_PORT.
+  proxy:
+    build: ./docker/caddy
+    image: audiostack/proxy:${AUDIOSTACK_VERSION:-local}
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      STREAM_DOMAIN: ${STREAM_DOMAIN:?Set STREAM_DOMAIN in .env (run scripts/setup.sh)}
+      # Empty: the dashboard is served on STREAM_DOMAIN at port ADMIN_PORT.
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-}
+      ADMIN_PORT: ${ADMIN_PORT:-8443}
+      TLS_MODE: ${TLS_MODE:-letsencrypt}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      # The other services, on the loopback ports they publish below.
+      ICECAST_UPSTREAM: 127.0.0.1:${ICECAST_PORT:-8000}
+      ENGINE_UPSTREAM: 127.0.0.1:${HLS_LOCAL_PORT:-8080}
+      SERVER_UPSTREAM: 127.0.0.1:${DASHBOARD_LOCAL_PORT:-3000}
+    volumes:
+      # Certificates and their private keys. Keep this volume.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - icecast
+      - engine
+      - server
+    logging: *logging
+
+  # Icecast-KH: the classic HTTP streams (MP3, AAC, Opus, Vorbis, FLAC).
+  icecast:
+    build: ./docker/icecast-kh
+    image: audiostack/icecast-kh:${AUDIOSTACK_VERSION:-local}
+    restart: unless-stopped
+    environment:
+      ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:?Run scripts/setup.sh to create .env}
+      ICECAST_ADMIN_PASSWORD: ${ICECAST_ADMIN_PASSWORD:?Run scripts/setup.sh to create .env}
+      ICECAST_RELAY_PASSWORD: ${ICECAST_RELAY_PASSWORD:-}
+      ICECAST_HOSTNAME: ${STREAM_DOMAIN:-localhost}
+      ICECAST_MAX_CLIENTS: ${ICECAST_MAX_CLIENTS:-5000}
+      TZ: ${TZ:-Europe/Amsterdam}
+    ports:
+      # The proxy connects here. Reachable from this machine only, unless
+      # ICECAST_BIND is 0.0.0.0 (for the rare player that cannot use the proxy).
+      - "${ICECAST_BIND:-127.0.0.1}:${ICECAST_PORT:-8000}:8000"
+    volumes:
+      # Written by the controller; Icecast reloads when it changes.
+      - icecast-config:/config:ro
+      # Emergency copies, written by the engine.
+      - icecast-fallback:/usr/local/share/icecast-kh/web/fallback:ro
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    networks:
+      - audiostack
+    logging: *logging
+
+  # Engine: one Liquidsoap process per station (SRT in, failover, encoding,
+  # Icecast and HLS out). Independent of the dashboard: restarting or updating
+  # the controller never interrupts audio.
+  engine:
+    build:
+      context: .
+      dockerfile: docker/engine/Dockerfile
+    image: audiostack/engine:${AUDIOSTACK_VERSION:-local}
+    restart: unless-stopped
+    environment:
+      ENGINE_TOKEN: ${ENGINE_TOKEN:?Run scripts/setup.sh to create .env}
+      TZ: ${TZ:-Europe/Amsterdam}
+    ports:
+      # One UDP port per SRT studio input. Keep in step with the controller below.
+      - "${SRT_PORT_MIN:-9000}-${SRT_PORT_MAX:-9019}:${SRT_PORT_MIN:-9000}-${SRT_PORT_MAX:-9019}/udp"
+      # HLS, for the proxy only.
+      - "127.0.0.1:${HLS_LOCAL_PORT:-8080}:8080"
+    volumes:
+      - engine-data:/data
+      - media:/media:ro
+      - icecast-fallback:/icecast-fallback
+    tmpfs:
+      # HLS segments live in memory: they are rewritten every few seconds.
+      - /hls:size=${HLS_TMPFS_SIZE:-512m},uid=100,gid=101,mode=0755
+    stop_grace_period: 20s
+    networks:
+      - audiostack
+    depends_on:
+      - icecast
+    logging: *logging
+
+  # Controller: dashboard, API, listener analytics, PostHog.
+  server:
+    build:
+      context: .
+      dockerfile: docker/server/Dockerfile
+    image: audiostack/server:${AUDIOSTACK_VERSION:-local}
+    restart: unless-stopped
+    environment:
+      ENGINE_URL: http://engine:9100
+      ENGINE_TOKEN: ${ENGINE_TOKEN:?Run scripts/setup.sh to create .env}
+      ICECAST_URL: http://icecast:8000
+      ICECAST_HOST: icecast
+      ICECAST_PORT: "8000"
+      ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:?Run scripts/setup.sh to create .env}
+      ICECAST_ADMIN_PASSWORD: ${ICECAST_ADMIN_PASSWORD:?Run scripts/setup.sh to create .env}
+      ICECAST_RELAY_PASSWORD: ${ICECAST_RELAY_PASSWORD:-}
+      ICECAST_HOSTNAME: ${STREAM_DOMAIN:-localhost}
+      ICECAST_MAX_CLIENTS: ${ICECAST_MAX_CLIENTS:-5000}
+      # The proxy reaches Icecast through the gateway of the container network.
+      ICECAST_TRUSTED_PROXIES: ${DOCKER_GATEWAY:-172.31.250.1}
+      SRT_PORT_MIN: ${SRT_PORT_MIN:-9000}
+      SRT_PORT_MAX: ${SRT_PORT_MAX:-9019}
+      # Shown in the dashboard until changed on its settings page.
+      PUBLIC_STREAM_URL: https://${STREAM_DOMAIN}
+      SRT_HOST: ${SRT_HOST:-${STREAM_DOMAIN}}
+      TRUST_PROXY: "true"
+      # Needed once, to create the first account in the dashboard.
+      SETUP_CODE: ${SETUP_CODE:-}
+      TZ: ${TZ:-Europe/Amsterdam}
+    ports:
+      # The dashboard, for the proxy only.
+      - "127.0.0.1:${DASHBOARD_LOCAL_PORT:-3000}:3000"
+    volumes:
+      # Database: stations, users, listener history. Back this volume up.
+      - server-data:/data
+      # Emergency files. Back this volume up too.
+      - media:/media
+      - icecast-config:/icecast-config
+    networks:
+      - audiostack
+    depends_on:
+      - engine
+      - icecast
+    logging: *logging
+
+networks:
+  audiostack:
+    ipam:
+      config:
+        - subnet: ${DOCKER_SUBNET:-172.31.250.0/24}
+          gateway: ${DOCKER_GATEWAY:-172.31.250.1}
+
+volumes:
+  server-data:
+  media:
+  engine-data:
+  icecast-config:
+  icecast-fallback:
+  caddy-data:
+  caddy-config:

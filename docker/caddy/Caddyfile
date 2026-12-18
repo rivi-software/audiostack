@@ -1,0 +1,76 @@
+# AudioStack reverse proxy.
+#
+# Everything is set through environment variables (see .env.example):
+#   STREAM_DOMAIN  host name listeners use, e.g. stream.example.com
+#   ADMIN_DOMAIN   host name of the dashboard, e.g. radio-admin.example.com.
+#                  Empty: the dashboard is on STREAM_DOMAIN at port ADMIN_PORT.
+#   TLS_MODE       "letsencrypt" (real certificates, needs public DNS and
+#                  ports 80/443) or "internal" (self-signed, for trying it out)
+#   ACME_EMAIL     optional contact address for the certificate authority
+#
+# The entrypoint turns these into {$ADMIN_SITE}, {$ADMIN_REDIRECT_HOST} and
+# {$TLS_DIRECTIVE}.
+# The *_UPSTREAM variables only matter outside docker compose, where the
+# services are not reachable by name.
+
+{
+	# Caddy would redirect every HTTP request to HTTPS. Streams must stay
+	# reachable over plain HTTP, so redirects are written out below instead.
+	auto_https disable_redirects
+}
+
+(streams) {
+	# HLS playlists and segments come from the engine.
+	@hls path /hls/*
+	handle @hls {
+		reverse_proxy {$ENGINE_UPSTREAM:engine:8080} {
+			lb_try_duration 5s
+			lb_try_interval 250ms
+		}
+	}
+
+	# Everything else is an Icecast mount. Flush at once: this is live audio.
+	# Icecast reopens its port for an instant whenever its configuration is
+	# reloaded; retrying hides that from a listener who connects right then.
+	handle {
+		reverse_proxy {$ICECAST_UPSTREAM:icecast:8000} {
+			flush_interval -1
+			lb_try_duration 5s
+			lb_try_interval 250ms
+		}
+	}
+}
+
+# Streams over HTTPS, for web players and apps.
+https://{$STREAM_DOMAIN} {
+	{$TLS_DIRECTIVE}
+	import streams
+}
+
+# Streams over plain HTTP too, on any host name or the bare IP address: many
+# hardware radios cannot do TLS, and they must not be redirected.
+:80 {
+	import streams
+}
+
+# Dashboard: HTTPS only. When it has a host name of its own, plain HTTP
+# requests for that name are sent on to HTTPS.
+http://{$ADMIN_REDIRECT_HOST} {
+	redir https://{host}{uri} permanent
+}
+
+{$ADMIN_SITE} {
+	{$TLS_DIRECTIVE}
+	header Strict-Transport-Security "max-age=31536000"
+
+	@static not path /api/*
+	encode @static zstd gzip
+
+	reverse_proxy {$SERVER_UPSTREAM:server:3000} {
+		# The live status feed is a long-lived event stream.
+		flush_interval -1
+		# Bridges the moment the controller restarts during an update.
+		lb_try_duration 10s
+		lb_try_interval 250ms
+	}
+}

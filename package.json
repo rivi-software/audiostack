@@ -1,0 +1,18 @@
+{
+  "name": "audiostack",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Multi-station radio streaming stack: SRT ingest, emergency fallback, Icecast-KH + HLS distribution, dashboard and listener analytics.",
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "typecheck": "bun run --filter '*' typecheck",
+    "test": "bun test",
+    "build:web": "bun run --filter @audiostack/web build",
+    "dev:server": "bun run --filter @audiostack/server dev",
+    "dev:web": "bun run --filter @audiostack/web dev"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.9.0"
+  }
+}

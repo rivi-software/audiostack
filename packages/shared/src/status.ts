@@ -1,0 +1,129 @@
+import type { Station } from './schema.ts';
+
+/** Identifier of the emergency file in source lists and force commands. */
+export const FALLBACK_SOURCE = 'fallback';
+/** Reported as the active source when nothing at all is producing audio. */
+export const NO_SOURCE = 'none';
+
+/** Stereo level in dBFS, null when there is no signal to measure. */
+export type StereoLevel = [number, number] | null;
+
+export interface InputStatus {
+  id: string;
+  /** An SRT caller is connected to this input. */
+  connected: boolean;
+  /** Connected, but below the silence threshold for longer than the limit. */
+  silent: boolean;
+  /** Buffered and eligible to go on air. */
+  ready: boolean;
+  bufferSec: number;
+  /** Playback-rate correction applied to follow the studio clock, in parts per million. */
+  driftPpm: number;
+  rms: StereoLevel;
+  peak: StereoLevel;
+  srt: {
+    peer: string;
+    rttMs: number | null;
+    latencyMs: number | null;
+    receiveBufferMs: number | null;
+    droppedPackets: number | null;
+  } | null;
+}
+
+export interface IcecastOutputStatus {
+  streamId: string;
+  mount: string;
+  connected: boolean;
+}
+
+export interface HlsOutputStatus {
+  enabled: boolean;
+  /** Seconds since a playlist was last written. Null before the first write. */
+  lastUpdateAgeSec: number | null;
+  variants: string[];
+}
+
+/** What a running station process reports about itself, once per second. */
+export interface LiveStatus {
+  /** Seconds since the process started. */
+  uptimeSec: number;
+  /** The program bus is producing audio. */
+  ready: boolean;
+  mode: 'auto' | 'forced';
+  /** Source forced by an operator, "" in auto mode. */
+  forced: string;
+  /** Input id, "fallback", or "none". */
+  active: string;
+  silenceDetection: boolean;
+  fallbackFile: boolean;
+  inputs: InputStatus[];
+  program: { rms: StereoLevel; peak: StereoLevel };
+  icecast: IcecastOutputStatus[];
+  hls: HlsOutputStatus;
+  nowPlaying: { title: string; artist: string } | null;
+}
+
+export type ProcessState =
+  /** Station is disabled or has nothing to do. */
+  | 'stopped'
+  /** Process is up but has not answered a status request yet. */
+  | 'starting'
+  | 'running'
+  /** Process exited; a restart is scheduled. */
+  | 'crashed'
+  /** The newest configuration failed validation; the previous one keeps running (if any). */
+  | 'invalid';
+
+export interface StationRuntime {
+  stationId: string;
+  state: ProcessState;
+  pid: number | null;
+  startedAt: string | null;
+  /** Unplanned restarts since the engine started. */
+  restarts: number;
+  /** Last validation or crash message. */
+  error: string | null;
+  /** Hash of the script that is actually running. */
+  runningHash: string | null;
+  /** Hash of the script the latest configuration produces. */
+  desiredHash: string | null;
+  live: LiveStatus | null;
+}
+
+/** Desired state the controller pushes to the engine. */
+export interface EngineState {
+  /** Increases with every change; lets both sides detect stale pushes. */
+  revision: number;
+  icecast: { host: string; port: number; sourcePassword: string };
+  stations: Station[];
+}
+
+export interface EngineStatus {
+  version: string;
+  startedAt: string;
+  revision: number;
+  liquidsoapVersion: string | null;
+  stations: StationRuntime[];
+  /** Emergency copies for Icecast mounts that exist on disk (file names). */
+  fallbackCopies: string[];
+}
+
+export interface ApplyResult {
+  revision: number;
+  results: { stationId: string; action: 'started' | 'restarted' | 'stopped' | 'unchanged' | 'rejected'; error?: string }[];
+}
+
+/** One listener as seen by the HLS server or by Icecast. */
+export interface RawListener {
+  /** Unique within its source for the lifetime of the connection or session. */
+  id: string;
+  ip: string;
+  userAgent: string;
+  referrer: string;
+  connectedSec: number;
+}
+
+export interface HlsSessionsReport {
+  /** Keyed by station id, then by rendition (stream) id. */
+  stations: Record<string, Record<string, RawListener[]>>;
+}

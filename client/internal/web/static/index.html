@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AudioStack Link</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="dot" id="brand-dot"></span>
+      <h1>AudioStack Link</h1>
+    </div>
+    <div class="meta" id="meta"></div>
+  </header>
+
+  <main>
+    <div class="banner banner-error" id="ffmpeg-problem" hidden></div>
+    <div class="banner banner-warn" id="offline" hidden>
+      The program does not answer. It may have been closed. This page reconnects by itself.
+    </div>
+
+    <section class="card status" id="status-card" data-state="stopped">
+      <div class="status-head">
+        <div>
+          <div class="state-line">
+            <span class="pill" id="state-pill">Stopped</span>
+            <span class="state-text" id="state-text">Not sending audio.</span>
+          </div>
+          <div class="state-sub" id="state-sub"></div>
+        </div>
+        <button class="btn btn-primary" id="toggle" type="button" disabled>Start streaming</button>
+      </div>
+
+      <div class="banner banner-error" id="last-error" hidden></div>
+      <div class="banner banner-warn" id="silence" hidden></div>
+
+      <div class="meters" aria-label="Input level">
+        <div class="meter" data-ch="L">
+          <span class="ch">L</span>
+          <div class="track"><div class="fill"></div><div class="hold"></div></div>
+          <span class="db">-&infin;</span>
+        </div>
+        <div class="meter" data-ch="R">
+          <span class="ch">R</span>
+          <div class="track"><div class="fill"></div><div class="hold"></div></div>
+          <span class="db">-&infin;</span>
+        </div>
+        <div class="scale" id="scale" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <form id="settings" autocomplete="off" novalidate>
+      <section class="card">
+        <h2>Server</h2>
+        <p class="hint">Open the station in the AudioStack dashboard, choose the input, and copy its address or download its connection file.</p>
+        <div class="import">
+          <input type="text" id="import-text" placeholder="Paste an srt:// address here" spellcheck="false" aria-label="srt address">
+          <button class="btn" type="button" id="import-btn">Import</button>
+          <label class="btn" for="import-file">Open file&hellip;</label>
+          <input type="file" id="import-file" accept=".json,application/json,text/plain" hidden>
+        </div>
+        <div class="msg" id="import-msg" hidden></div>
+
+        <div class="grid">
+          <label class="wide">Name
+            <input type="text" name="name" placeholder="Station and input, for your own reference">
+          </label>
+          <label class="wide">Host
+            <input type="text" name="host" placeholder="stream.example.com" spellcheck="false">
+          </label>
+          <label>Port
+            <input type="number" name="port" min="1" max="65535" placeholder="9000">
+          </label>
+          <label>Latency (ms)
+            <input type="number" name="latencyMs" min="20" max="8000" step="10">
+          </label>
+          <label class="wide">Passphrase
+            <input type="password" name="passphrase" autocomplete="new-password" spellcheck="false">
+          </label>
+          <label class="wide">Stream ID <span class="opt">optional</span>
+            <input type="text" name="streamId" spellcheck="false">
+          </label>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Audio</h2>
+        <div class="grid">
+          <label class="wide">Input device
+            <div class="row">
+              <select name="device"></select>
+              <button class="btn" type="button" id="refresh-devices">Refresh</button>
+            </div>
+          </label>
+          <div class="msg wide" id="device-msg" hidden></div>
+          <label>Codec
+            <select name="codec"></select>
+          </label>
+          <label>Bitrate
+            <select name="bitrateKbps"></select>
+          </label>
+          <div class="msg wide" id="codec-msg" hidden></div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Options</h2>
+        <label class="check">
+          <input type="checkbox" name="autoStart">
+          <span>Start streaming when this program starts</span>
+        </label>
+        <label class="check" id="startwithos-row" hidden>
+          <input type="checkbox" id="startwithos">
+          <span>Start this program when I sign in to Windows</span>
+        </label>
+        <div class="grid">
+          <label>Warn when silent for (seconds)
+            <input type="number" name="silenceSeconds" min="0" max="3600">
+          </label>
+          <label>Silence is below (dBFS)
+            <input type="number" name="silenceThresholdDb" min="-100" max="-1" step="1">
+          </label>
+        </div>
+        <p class="hint">The warning is for you at this computer. The server has its own silence detection and switches to the emergency audio by itself.</p>
+      </section>
+
+      <div class="actions">
+        <div class="msg" id="save-msg" hidden></div>
+        <button class="btn btn-primary" type="submit" id="save">Save</button>
+      </div>
+    </form>
+
+    <section class="card">
+      <h2>Log</h2>
+      <pre class="log" id="log" tabindex="0"></pre>
+    </section>
+
+    <footer class="foot" id="foot"></footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

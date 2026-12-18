@@ -1,0 +1,13 @@
+[dshow @ 0000022a4a0b8ec0] DirectShow video devices (some may be both video and audio devices)
+[dshow @ 0000022a4a0b8ec0]  "Integrated Webcam"
+[dshow @ 0000022a4a0b8ec0]     Alternative name "@device_pnp_\\?\usb#vid_0c45&pid_6717&mi_00#6&1d4e1a2c&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\global"
+[dshow @ 0000022a4a0b8ec0]  "OBS Virtual Camera"
+[dshow @ 0000022a4a0b8ec0]     Alternative name "@device_sw_{860BB310-5D01-11D0-BD3B-00A0C911CE86}\{A3FCE0F5-3493-419F-958A-ABA1250EC20B}"
+[dshow @ 0000022a4a0b8ec0] DirectShow audio devices
+[dshow @ 0000022a4a0b8ec0]  "Microphone (Realtek Audio)"
+[dshow @ 0000022a4a0b8ec0]     Alternative name "@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\wave_{6C7C9A0E-4B9C-4B36-A7B3-6A0A9D5B7B0E}"
+[dshow @ 0000022a4a0b8ec0]  "Line (2- USB Audio CODEC )"
+[dshow @ 0000022a4a0b8ec0]     Alternative name "@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\wave_{0B5E1C55-7C1F-4E0E-9A8B-2D3E4F5A6B7C}"
+[dshow @ 0000022a4a0b8ec0]  "Stereomix (Realtek Audio)"
+[dshow @ 0000022a4a0b8ec0]     Alternative name "@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\wave_{F1A2B3C4-D5E6-47F8-9A0B-1C2D3E4F5A6B}"
+dummy: Immediate exit requested

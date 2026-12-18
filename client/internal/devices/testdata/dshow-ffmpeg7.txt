@@ -1,0 +1,14 @@
+[dshow @ 000001c5d0b0e5c0] "Integrated Webcam" (video)
+[dshow @ 000001c5d0b0e5c0]   Alternative name "@device_pnp_\\?\usb#vid_0c45&pid_6717&mi_00#6&1d4e1a2c&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\global"
+[dshow @ 000001c5d0b0e5c0] "OBS Virtual Camera" (none)
+[dshow @ 000001c5d0b0e5c0]   Alternative name "@device_sw_{860BB310-5D01-11D0-BD3B-00A0C911CE86}\{A3FCE0F5-3493-419F-958A-ABA1250EC20B}"
+[dshow @ 000001c5d0b0e5c0] "USB Capture HDMI" (video, audio)
+[dshow @ 000001c5d0b0e5c0]   Alternative name "@device_pnp_\\?\usb#vid_534d&pid_2109&mi_00#7&2f3a1b0c&0&0000#{65e8773d-8f56-11d0-a3b9-00a0c9223196}\global"
+[dshow @ 000001c5d0b0e5c0] "Microphone (Realtek(R) Audio)" (audio)
+[dshow @ 000001c5d0b0e5c0]   Alternative name "@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\wave_{6C7C9A0E-4B9C-4B36-A7B3-6A0A9D5B7B0E}"
+[dshow @ 000001c5d0b0e5c0] "Line (2- USB Audio CODEC )" (audio)
+[dshow @ 000001c5d0b0e5c0]   Alternative name "@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\wave_{0B5E1C55-7C1F-4E0E-9A8B-2D3E4F5A6B7C}"
+[dshow @ 000001c5d0b0e5c0] "Línea (Scarlett 2i2 USB)" (audio)
+[dshow @ 000001c5d0b0e5c0]   Alternative name "@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\wave_{9D8C7B6A-5F4E-43D2-B1A0-0F1E2D3C4B5A}"
+[in#0 @ 000001c5d0b0e2c0] Error opening input: Immediate exit requested
+Error opening input file dummy.

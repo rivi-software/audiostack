@@ -1,0 +1,190 @@
+# AudioStack
+
+A streaming stack for radio stations. Studios send audio over SRT; the server keeps every station on air, encodes it, and distributes it over Icecast-KH and HLS. A dashboard manages it all, and listener statistics go to PostHog.
+
+- Many stations, each with its own SRT inputs and any number of streams.
+- Automatic failover: when a studio goes silent or its connection drops, the next input takes over, and after that an emergency file.
+- Icecast streams in MP3, AAC-LC, HE-AAC v1/v2, Opus, Ogg Vorbis and FLAC. HLS in AAC, HE-AAC, MP3 and FLAC, as one adaptive playlist per station.
+- HTTPS everywhere, with certificates that renew by themselves.
+- A Windows program for the studio PC, [AudioStack Link](client/README.md), that sends a sound card to the server.
+
+It plays no music of its own. The only file it plays is the emergency file.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    studio["Studio PC<br/>AudioStack Link"] -- "SRT (UDP 9000-9019)" --> engine
+    subgraph server["Server (Docker Compose)"]
+        engine["engine<br/>one Liquidsoap process per station"]
+        icecast["icecast<br/>Icecast-KH"]
+        controller["server<br/>dashboard, API, analytics"]
+        proxy["proxy<br/>Caddy, HTTPS"]
+        engine -- "MP3, AAC, Opus, FLAC ..." --> icecast
+        controller -- "configuration, status" --> engine
+        controller -- "icecast.xml, listener lists" --> icecast
+        proxy --> icecast
+        proxy -- "/hls/*" --> engine
+        proxy -- "port 8443" --> controller
+    end
+    proxy -- "HTTP and HTTPS" --> listeners["Listeners"]
+    controller -- "listener sessions" --> posthog["PostHog"]
+```
+
+| Service | What it does |
+| --- | --- |
+| `engine` | Runs one Liquidsoap process per station: SRT in, failover, encoding, Icecast and HLS out. Checks every new configuration before it goes on air, and goes back to the previous one if the new one does not start. Serves HLS. |
+| `icecast` | Icecast-KH (kh23), built from source. |
+| `server` | Dashboard and API, the database, listener statistics, PostHog, alerts. |
+| `proxy` | Caddy. Obtains and renews the HTTPS certificates. |
+
+The engine and the controller are separate on purpose. Restarting or updating the dashboard never interrupts audio, and the engine starts its stations from its own saved state even when the controller is down.
+
+## Install on CentOS Stream 10
+
+You need a server with a public address, a host name that points to it, and root access. The installer also fits RHEL, AlmaLinux and Rocky Linux 9 and 10.
+
+```bash
+# copy this repository to the server, for example to /opt/audiostack, then:
+cd /opt/audiostack
+sudo deploy/install-centos.sh --stream-domain stream.example.com
+```
+
+The installer:
+
+1. installs Docker Engine and the Compose plugin from Docker's repository,
+2. opens the ports in firewalld, if firewalld is running,
+3. raises the UDP buffer limits that SRT needs,
+4. writes `.env` with generated secrets,
+5. builds the images and starts everything.
+
+At the end it prints the address of the dashboard and a **first-run link**. That link carries the setup code. Open it to create the admin account. Without the code nobody can create that account, so a stranger who finds the address first cannot claim the dashboard.
+
+Ports that must be reachable from the internet:
+
+| Port | Use |
+| --- | --- |
+| 80/tcp, 443/tcp, 443/udp | Streams, over HTTP and HTTPS |
+| 8443/tcp | Dashboard, while it has no host name of its own |
+| 9000-9019/udp | SRT, one port per studio input |
+
+### One host name or two
+
+With only `STREAM_DOMAIN`, the dashboard is at `https://stream.example.com:8443`. To give it its own host name, add a DNS record and pass `--admin-domain radio-admin.example.com` (or set `ADMIN_DOMAIN` in `.env` and run `sudo docker compose up -d`).
+
+The dashboard is never served from the same origin as the streams. That is deliberate: nothing on the public stream host can act for a logged-in operator.
+
+### Settings
+
+`.env` holds the configuration; [.env.example](.env.example) explains every value. After a change, run `sudo docker compose up -d`.
+
+`TLS_MODE=internal` gives self-signed certificates, for a test without public DNS.
+
+## Using it
+
+### Stations
+
+A new station starts with one SRT input, MP3 and AAC streams on Icecast, and three HLS renditions.
+
+- **Inputs** are tried in order. The first one that is connected and sending audio is on air. Put the main studio first and a backup second. Each input has its own UDP port and passphrase; the dashboard shows the `srt://` address and offers a connection file for AudioStack Link.
+- **Streams** are either an Icecast mount (`/station.mp3`) or an HLS rendition. All HLS renditions of a station share one playlist: `/hls/<station>/master.m3u8`.
+- **Emergency file**: upload any common audio format. The server converts it once. Replacing it never interrupts the broadcast.
+- **Silence detection**: threshold, how long silence may last, and how long audio must be back before an input returns.
+
+What a change costs:
+
+| Change | Effect |
+| --- | --- |
+| Silence settings, choosing a source by hand, replacing the emergency file | Applied live. Nothing is interrupted. |
+| Inputs, streams, station name | That station restarts, which takes a few seconds. Other stations are not touched. |
+
+During a restart, listeners on MP3 and AAC mounts stay connected: Icecast plays them a copy of the emergency file and moves them back when the station returns.
+
+### Listener statistics and PostHog
+
+The controller asks Icecast and the HLS server who is listening, every 15 seconds by default. Statistics are kept off the audio path: if the controller is down, listeners notice nothing.
+
+Turn PostHog on under **Settings → Analytics**. These events are sent:
+
+| Event | When | Notable properties |
+| --- | --- | --- |
+| `listener_session_started` | A listener has stayed longer than the noise threshold (5 s) | `station_slug`, `stream_name`, `protocol` (`icecast` or `hls`), `codec`, `bitrate_kbps`, `player`, `user_agent`, `$referrer` |
+| `listener_session_ended` | The listener left | The same, plus `duration_seconds` |
+| `listeners_snapshot` | Every 5 minutes, per stream and per station | `scope` (`stream` or `station`), `listeners` |
+| `station_event` | Failover, input lost or back, silence, restart | `type`, `level`, `message` |
+
+Listeners are anonymous. Their id is a salted hash of address and player, and no person profiles are created. The address itself is only sent when "send IP" is on, so that PostHog can add country and city.
+
+Useful insights to build in PostHog: the average of `listeners` on `listeners_snapshot` over time (concurrent listeners), the sum of `duration_seconds` on `listener_session_ended` (listening hours), and unique users on `listener_session_started` broken down by `player`, `codec` or country.
+
+### Alerts and now playing
+
+**Settings → Alerts** takes a webhook address. It receives a JSON message for every warning, error and recovery, with a `text` field that Slack, Mattermost and Discord display.
+
+A playout system can push now-playing information with the station's token (shown on the station's Settings tab):
+
+```bash
+curl -X POST https://stream.example.com:8443/api/public/stations/<station>/metadata \
+  -H "Authorization: Bearer <token>" -H "Content-Type: application/json" \
+  -d '{"title": "Song", "artist": "Band"}'
+```
+
+## Running it
+
+All commands run in the installation directory.
+
+```bash
+sudo docker compose ps                  # state of the four services
+sudo docker compose logs -f engine      # Liquidsoap output of every station
+sudo docker compose up -d --build       # apply an update after copying new code
+sudo docker compose restart server      # restart the dashboard; audio keeps running
+sudo docker compose down                # stop everything: every station goes off air
+```
+
+**Back up** two volumes: `audiostack_server-data` (stations, users, listener history) and `audiostack_media` (emergency files). `audiostack_caddy-data` holds the certificates; it can be recreated, but keep it if you can.
+
+**Start again from nothing** (deletes stations, users and history):
+
+```bash
+sudo docker compose stop server && sudo docker compose rm -f server
+sudo docker volume rm audiostack_server-data
+sudo docker compose up -d server
+```
+
+**Check an installation from the outside** with [scripts/smoke-test.sh](scripts/smoke-test.sh). It needs a fresh installation, because it creates a temporary account.
+
+## Developing
+
+The repository is a Bun workspace.
+
+| Path | Contents |
+| --- | --- |
+| `packages/shared` | Configuration schema, codec catalog, the Liquidsoap and Icecast config generators, API types |
+| `packages/engine` | The engine agent, and `liq/lib.liq`, the Liquidsoap library every station script includes |
+| `packages/server` | The controller |
+| `packages/web` | The dashboard (React, Vite, Tailwind) |
+| `client` | AudioStack Link for Windows (Go) |
+| `docker`, `deploy`, `scripts` | Images, the CentOS installer, test and helper scripts |
+
+```bash
+bun install
+bun run typecheck
+bun test packages/engine        # supervisor logic, against a stand-in for Liquidsoap
+cd packages/web && bun run mock # a mock API, to work on the dashboard alone
+```
+
+`scripts/dev-up.sh` starts Icecast, the engine and the controller on macOS with Apple's `container` tool, and `bun scripts/e2e.ts` then runs the end-to-end test: an operator, a studio, listeners, PostHog and an alert webhook against the real services.
+
+`docker-compose.yml` needs Docker on Linux. It does not run under Apple's `container` tool, which cannot share a volume between two containers.
+
+## Known limits
+
+- **Windows client**: the streaming core is tested against this server. The Windows-only parts (tray icon, Windows service, the device list) compile but have not been run on a Windows PC yet.
+- **Restarts without disconnecting listeners** cover MP3 and AAC mounts. Listeners on Opus, Vorbis and FLAC mounts, and HLS players, are interrupted for the few seconds a station restart takes.
+- **Icecast configuration reloads** make Icecast refuse new connections for an instant. The proxy retries, so listeners who come through it do not notice. A player that connects straight to port 8000 at that moment has to retry.
+- **Port 8000** is closed to the outside by default. If you open it (`ICECAST_BIND=0.0.0.0`), listeners who use it over IPv6 are logged with an internal address.
+- **Clock drift** between a studio and the server is corrected by resampling by up to 500 ppm. That code was adapted from zwfm-liquidsoap and has run here for minutes, not for days.
+
+## Credits
+
+The SRT input chain in `lib.liq` (buffer trimming and the clock-drift controller) is adapted from [zwfm-liquidsoap](https://github.com/oszuidwest/zwfm-liquidsoap) by Omroepstichting ZuidWest and Stichting BredaNu, MIT licensed. The emergency copies in Icecast follow an idea from [AzuraCast](https://github.com/AzuraCast/AzuraCast).

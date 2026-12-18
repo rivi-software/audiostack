@@ -1,0 +1,178 @@
+# AudioStack Link
+
+AudioStack Link runs on the studio PC. It takes the sound of one audio device and sends it to the AudioStack server over SRT. When the connection drops, it reconnects by itself, for as long as it runs.
+
+It is one small Windows program. It uses ffmpeg to capture, encode and send.
+
+> **Status: first version.** The streaming core is tested end to end on Linux against ffmpeg and against Liquidsoap, the software the server uses. The Windows-only parts (tray icon, Windows service, start with Windows, the DirectShow device list) compile, but have not been run on a Windows PC yet. Try it on one PC before you rely on it.
+
+## Install
+
+You need Windows 10 or 11, 64-bit.
+
+1. Copy the folder with `audiostack-link.exe` and `fetch-ffmpeg.ps1` to the studio PC, for example to `C:\AudioStack Link`.
+2. Get ffmpeg. Right-click `fetch-ffmpeg.ps1` and choose **Run with PowerShell**. It downloads about 200 MB and keeps only `ffmpeg.exe`, next to the program. If Windows blocks the script, run this in the folder instead:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\fetch-ffmpeg.ps1
+   ```
+
+3. Double-click `audiostack-link.exe`. A round icon appears in the tray, near the clock. The first time, the settings page opens in your browser. You can always open it again: click the tray icon, or go to <http://127.0.0.1:8765>.
+
+## Set up
+
+1. In the AudioStack dashboard, open the station and the input this PC will feed. Copy its `srt://` address, or download its connection file.
+2. On the settings page, paste the address and press **Import**, or press **Open file** and pick the connection file.
+3. Choose the **input device**: the sound card input your mixer is connected to. Use **Test tone** to check the line without any audio hardware.
+4. Press **Save**, then **Start streaming**.
+5. Tick **Start this program when I sign in to Windows**, so it comes back after a restart.
+
+The status line tells you what is happening:
+
+| Status | Tray icon | Meaning |
+| --- | --- | --- |
+| On air | green | Connected. Audio is going to the server. |
+| Connecting, Reconnecting | amber | Trying to reach the server. It keeps trying. The page says why it fails. |
+| Cannot start | red | Something is missing: no device chosen, no ffmpeg, incomplete server settings. It starts by itself once that is fixed. |
+| Stopped | grey | You stopped it, or it was never started. |
+
+The level meters show the input, left and right, in dBFS. If the input stays silent for 10 seconds, the page shows a warning. The stream keeps running: the server decides when to switch to the emergency audio.
+
+## Codecs
+
+All presets send 48 kHz stereo.
+
+| Preset | Bitrate | Use it when |
+| --- | --- | --- |
+| Opus | 192 kbit/s (96 to 320) | Default. Best quality for the bitrate. |
+| AAC | 256 kbit/s (128 to 320) | You prefer AAC. |
+| MP2 | 384 kbit/s (192 to 384) | The classic broadcast contribution codec. |
+| PCM | about 1.6 Mbit/s | No compression at all. Needs a steady upload. Marked experimental. |
+
+**Latency** is the SRT buffer in milliseconds. It gives SRT time to resend lost packets. 300 is fine on a good line. Use 800 or more on a poor one. The audio arrives that much later.
+
+## Run as a Windows service
+
+Use the service when the PC must stream without anyone signed in.
+
+Open a terminal with **Run as administrator**, go to the folder, and run:
+
+```
+audiostack-link.exe install
+```
+
+This installs the service **AudioStack Link**, set to start with Windows, and starts it. There is no tray icon in this mode. The settings page is the same: <http://127.0.0.1:8765>.
+
+To remove it: `audiostack-link.exe uninstall`. Your settings are kept.
+
+Good to know:
+
+- Run either the tray program or the service, not both. They need the same sound card and the same page address. `install` turns off the tray program's start with Windows for you. Quit the tray program before you install.
+- The program is built without a console window. So the terminal shows its prompt again before `install` has printed its messages. That is normal.
+- A service runs as the SYSTEM account. Some sound card drivers only work for a signed-in user. If the service finds no audio device, or gets no sound, use the tray program with start with Windows, and let Windows sign in automatically.
+
+## Command line
+
+```
+audiostack-link.exe                 tray icon (what a double-click does)
+audiostack-link.exe run             no tray icon, runs until closed
+audiostack-link.exe install         install and start the service
+audiostack-link.exe uninstall       remove the service
+audiostack-link.exe import X        load server settings from a connection file or an srt:// address
+audiostack-link.exe devices         list the audio devices
+audiostack-link.exe version
+
+Options:
+  -config PATH       settings file to use
+  -listen ADDRESS    address of the settings page, for example 127.0.0.1:8766
+  -no-autostart      do not start streaming at launch
+```
+
+`import` is handy for setting up many PCs with a script. A running program reads the file at start, so restart it after an import.
+
+## Files
+
+| What | Where |
+| --- | --- |
+| Settings | `C:\ProgramData\AudioStack Link\config.json` |
+| Log | `C:\ProgramData\AudioStack Link\audiostack-link.log` (kept under 1 MB, one older file as `.old`) |
+| ffmpeg | `ffmpeg.exe` next to `audiostack-link.exe`. If there is none, the one on `PATH`. |
+
+## Troubleshooting
+
+**"ffmpeg was not found"** or **"was built without SRT support"**. Run `fetch-ffmpeg.ps1`. Many ffmpeg downloads leave SRT out, so an ffmpeg you already have may not work.
+
+**"Could not connect to host:port"**. The server is down, the address is wrong, or a firewall blocks the port. SRT uses UDP. The studio's firewall must allow outgoing UDP to that port.
+
+**"The server refused the passphrase"**. Import the connection again. Someone may have changed the passphrase in the dashboard.
+
+**"The server refused the connection"**. Another encoder may already be connected to this input. Each input takes one sender.
+
+**"The audio device was not found"**. Check the cable and the USB plug, press **Refresh**, and choose the device again. After a move to another USB port Windows may give the device a new name.
+
+**"The audio device could not be opened"**. Another program may use it in exclusive mode. Close that program, or turn off exclusive mode: Windows Sound settings, the device, Advanced.
+
+**The device is not in the list**. The list comes from DirectShow. Devices that only have an ASIO driver do not show up. Check that the device is enabled in Windows Sound settings, under Recording. On Windows 10 and 11, also check Settings, Privacy, Microphone: desktop apps must be allowed to use the microphone.
+
+**The meters move but the server reports silence.** Check that you imported the address of the right station and input.
+
+**The level looks 3 dB low.** A mono device is copied to both channels at 3 dB less. That is how ffmpeg mixes mono to stereo.
+
+**It reconnects every few minutes.** Raise the latency, for example to 800. Check the internet line for packet loss.
+
+**The settings page does not open.** Another program may use port 8765. Start with `-listen 127.0.0.1:8766`.
+
+For anything else, the **Log** on the settings page shows what ffmpeg said.
+
+## Security
+
+- The settings page has no login. It only listens on this computer (`127.0.0.1`). It refuses requests that come from other web sites open in your browser.
+- The passphrase is stored in `config.json` in readable form. The page never shows it again after saving. Anyone who can read that file, or see the process list of this PC, can read the passphrase. Treat the studio PC accordingly.
+- After `install`, every user of the PC may change the settings folder. The service and the tray program share it.
+- Audio is encrypted on the way to the server (AES, from the passphrase).
+
+## Build from source
+
+The program is pure Go. No C compiler is needed.
+
+```bash
+./build.sh                                  # dist/audiostack-link.exe for Windows x64
+VERSION=1.2.0 ./build.sh                    # with a version number
+TARGETS="windows/amd64 linux/amd64" ./build.sh
+```
+
+`build.sh` uses a local Go if there is one, and a `golang` container otherwise.
+
+### Tests
+
+```bash
+go vet ./... && GOOS=windows GOARCH=amd64 go vet ./...
+go test -race ./...
+```
+
+The unit tests cover the settings and both import formats, the device list parser, the ffmpeg command line, the level meter, the tray icon file format, the settings page and its request checks, and the supervisor. The supervisor tests use small shell scripts in place of ffmpeg.
+
+`scripts/e2e.sh` is the end-to-end test. It runs the real program with the test tone against an ffmpeg SRT listener with a passphrase: connect, levels, every codec preset, a lost connection, a wrong passphrase. It needs Linux with ffmpeg, curl and jq, so run it in a container. The first lines of the script show how.
+
+## How it works
+
+One ffmpeg process does the audio work. It has two outputs fed by the same capture:
+
+1. The encoded audio, in MPEG-TS, over SRT to the server. The program is the SRT caller, the server listens.
+2. Raw audio on a pipe to this program, for the level meters.
+
+ffmpeg only starts moving audio when every output is open. So the first audio on the pipe also means: the SRT connection is up. That is how the program knows it is on air.
+
+When ffmpeg stops for any reason, the program reads its last messages, turns them into one plain sentence, waits, and starts it again. The wait starts at 1 second and doubles up to 10 seconds. A connection that lasted 10 seconds resets it. A watchdog restarts ffmpeg when no audio arrives for 8 seconds.
+
+| Folder | What is in it |
+| --- | --- |
+| `main.go`, `app.go` | Command line, start-up |
+| `platform_windows.go` | Tray icon, Windows service, start with Windows |
+| `internal/config` | Settings file, import of connection file and `srt://` address |
+| `internal/devices` | Audio device list from ffmpeg |
+| `internal/ffmpeg` | Finding ffmpeg, the command line, explaining its errors |
+| `internal/engine` | Keeping ffmpeg alive, states, watchdog, silence warning |
+| `internal/meter` | Peak and RMS levels |
+| `internal/web` | Settings page and its JSON API |
+| `internal/icon` | Tray icons, drawn in code |

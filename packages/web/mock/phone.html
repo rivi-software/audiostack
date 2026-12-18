@@ -1,0 +1,26 @@
+<!doctype html>
+<!--
+  Development aid: shows the dashboard in a phone-sized frame, so the narrow
+  layout can be checked in any browser without device emulation.
+  Open http://localhost:5173/mock/phone.html?path=/listeners (width and height are optional).
+-->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>AudioStack phone preview</title>
+    <style>
+      body { margin: 0; background: #555; display: flex; justify-content: center; padding: 16px; }
+      iframe { border: 0; background: #fff; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.5); }
+    </style>
+  </head>
+  <body>
+    <iframe id="frame" title="Dashboard at phone width"></iframe>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const frame = document.getElementById('frame');
+      frame.width = params.get('width') || 390;
+      frame.height = params.get('height') || 760;
+      frame.src = params.get('path') || '/';
+    </script>
+  </body>
+</html>

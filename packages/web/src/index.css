@@ -1,0 +1,204 @@
+@import 'tailwindcss';
+
+/*
+ * Design tokens. Every colour is a role, defined once for light and once for
+ * dark with light-dark(). The system setting decides; a saved choice on
+ * <html data-theme> wins both ways.
+ *
+ * Chart, status and chrome colours are the validated reference palette of the
+ * dataviz method (categorical order is the colour-blind safety mechanism: do
+ * not reorder or add hues).
+ */
+:root {
+  color-scheme: light dark;
+
+  --plane: light-dark(#f4f4f1, #0d0d0d);
+  --surface: light-dark(#fcfcfb, #1a1a19);
+  --sunken: light-dark(#f1f0ec, #121211);
+  --raised: light-dark(#ffffff, #232322);
+  --hover: light-dark(rgba(11, 11, 11, 0.05), rgba(255, 255, 255, 0.07));
+
+  --ink: light-dark(#0b0b0b, #f0efec);
+  --ink-2: light-dark(#52514e, #c3c2b7);
+  --ink-3: light-dark(#6b6964, #a3a199);
+  --muted: #898781;
+
+  --line: light-dark(#e1e0d9, #2c2c2a);
+  --line-strong: light-dark(#c3c2b7, #45453f);
+
+  --accent: light-dark(#2a78d6, #3987e5);
+  --accent-ink: light-dark(#1c5cab, #86b6ef);
+  --accent-track: light-dark(#cde2fb, #153a66);
+
+  /* Status: reserved meaning, always shown with an icon and a label. */
+  --good: #0ca30c;
+  --good-ink: light-dark(#006300, #3fc13f);
+  --warning: #fab219;
+  --warning-ink: light-dark(#7a5200, #fab219);
+  --serious: #ec835a;
+  --critical: #d03b3b;
+  --critical-ink: light-dark(#a82a2a, #ef8585);
+
+  /* Categorical series, fixed order. */
+  --series-1: light-dark(#2a78d6, #3987e5);
+  --series-2: light-dark(#eb6834, #d95926);
+  --series-3: light-dark(#1baf7a, #199e70);
+  --series-4: light-dark(#eda100, #c98500);
+  --series-5: light-dark(#e87ba4, #d55181);
+  --series-6: #008300;
+  --series-7: light-dark(#6250d6, #9085e9);
+  --series-8: light-dark(#e34948, #e66767);
+  --series-other: #898781;
+
+  --grid: light-dark(#e1e0d9, #2c2c2a);
+  --axis: light-dark(#c3c2b7, #383835);
+
+  --shadow: light-dark(0 1px 2px rgba(11, 11, 11, 0.06), 0 1px 2px rgba(0, 0, 0, 0.5));
+  --shadow-pop: light-dark(0 12px 32px rgba(11, 11, 11, 0.16), 0 12px 32px rgba(0, 0, 0, 0.6));
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+
+  --color-plane: var(--plane);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-raised: var(--raised);
+  --color-hover: var(--hover);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-track: var(--accent-track);
+  --color-good: var(--good);
+  --color-good-ink: var(--good-ink);
+  --color-warning: var(--warning);
+  --color-warning-ink: var(--warning-ink);
+  --color-serious: var(--serious);
+  --color-critical: var(--critical);
+  --color-critical-ink: var(--critical-ink);
+
+  --shadow-card: var(--shadow);
+  --shadow-pop: var(--shadow-pop);
+}
+
+@layer base {
+  html {
+    font-size: 14px;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    background: var(--plane);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100dvh;
+  }
+  h1,
+  h2,
+  h3 {
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  a {
+    color: inherit;
+  }
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+  /* Controls never rely on the browser default look in either theme. */
+  input,
+  select,
+  textarea,
+  button {
+    font: inherit;
+    color: inherit;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--accent) 30%, transparent);
+  }
+  table {
+    border-collapse: collapse;
+    width: 100%;
+  }
+  audio {
+    color-scheme: inherit;
+  }
+}
+
+@layer components {
+  /* Numbers that must line up in columns. */
+  .nums {
+    font-variant-numeric: tabular-nums;
+  }
+  .tint-good {
+    background: color-mix(in oklab, var(--good) 14%, var(--surface));
+  }
+  .tint-warning {
+    background: color-mix(in oklab, var(--warning) 20%, var(--surface));
+  }
+  .tint-critical {
+    background: color-mix(in oklab, var(--critical) 14%, var(--surface));
+  }
+  .tint-accent {
+    background: color-mix(in oklab, var(--accent) 12%, var(--surface));
+  }
+  .tint-neutral {
+    background: var(--sunken);
+  }
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
