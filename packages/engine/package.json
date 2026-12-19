@@ -2,7 +2,7 @@
   "name": "@audiostack/engine",
   "version": "0.1.0",
   "private": true,
-  "license": "MIT",
+  "license": "FCL-1.0-MIT",
   "type": "module",
   "scripts": {
     "start": "bun src/index.ts",

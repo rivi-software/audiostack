@@ -239,4 +239,4 @@ Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md
 
 ## License
 
-AudioStack is released under the [MIT License](LICENSE). AudioStack Link's installer bundles FFmpeg, which has licences of its own; they are installed next to the program in `LICENSES.txt`.
+AudioStack is released under the [Fair Core License, Version 1.0, MIT Future License](LICENSE) (FCL-1.0-MIT). You may use, change and share it for any purpose except offering a competing commercial product or service. Two years after each version is released, that version is also available under the MIT License. AudioStack Link's installer bundles FFmpeg, which has licences of its own; they are installed next to the program in `LICENSES.txt`.

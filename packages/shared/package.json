@@ -2,7 +2,7 @@
   "name": "@audiostack/shared",
   "version": "0.1.0",
   "private": true,
-  "license": "MIT",
+  "license": "FCL-1.0-MIT",
   "type": "module",
   "exports": { ".": "./src/index.ts" },
   "scripts": { "typecheck": "tsc -p tsconfig.json" },

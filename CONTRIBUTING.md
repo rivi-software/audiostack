@@ -43,4 +43,4 @@ A change that touches the audio path (the engine, `lib.liq`, the Liquidsoap or I
 
 ## License
 
-By contributing, you agree that your contribution is released under the [MIT License](LICENSE) of this project.
+By contributing, you agree that your contribution is released under the [FCL-1.0-MIT license](LICENSE) of this project, including its MIT future license.
