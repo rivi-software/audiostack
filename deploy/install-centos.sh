@@ -171,6 +171,6 @@ AudioStack is installed in $(pwd).
 
   Status:     docker compose ps
   Logs:       docker compose logs -f engine
-  Update:     git pull && docker compose up -d --build
+  Update:     git pull && docker compose up -d --build   (or with prebuilt images: see README)
   Stop:       docker compose down        (this takes every station off air)
 EOF

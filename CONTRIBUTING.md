@@ -37,7 +37,7 @@ The [README](README.md#developing) describes the layout of the repository and th
 1. Fork the repository and create a branch from `main`.
 2. Keep a pull request to one subject. Add or update tests for what you change.
 3. Run `bun run typecheck` and `bun test`. For a change to the client, also run `gofmt -l .`, `go vet ./...` and `go test ./...` in `client/`.
-4. Open the pull request against `main` and describe what it changes and why. CI runs every check, including the whole stack in Docker and the Windows installer.
+4. Open the pull request against `main` and describe what it changes and why. CI runs every check: the server and the whole stack in Docker on Depot CI, AudioStack Link and its Windows installer on GitHub Actions. To run the Depot CI part before you push, see "CI and releases" in the README.
 
 A change that touches the audio path (the engine, `lib.liq`, the Liquidsoap or Icecast config generators) should say how it was tested with real audio.
 

@@ -24,7 +24,7 @@ services:
   # dashboard has no host name of its own, ADMIN_PORT.
   proxy:
     build: ./docker/caddy
-    image: audiostack/proxy:${AUDIOSTACK_VERSION:-local}
+    image: ${AUDIOSTACK_REGISTRY:-audiostack}/proxy:${AUDIOSTACK_VERSION:-local}
     restart: unless-stopped
     network_mode: host
     environment:
@@ -51,7 +51,7 @@ services:
   # Icecast-KH: the classic HTTP streams (MP3, AAC, Opus, Vorbis, FLAC).
   icecast:
     build: ./docker/icecast-kh
-    image: audiostack/icecast-kh:${AUDIOSTACK_VERSION:-local}
+    image: ${AUDIOSTACK_REGISTRY:-audiostack}/icecast-kh:${AUDIOSTACK_VERSION:-local}
     restart: unless-stopped
     environment:
       ICECAST_SOURCE_PASSWORD: ${ICECAST_SOURCE_PASSWORD:?Run scripts/setup.sh to create .env}
@@ -84,7 +84,7 @@ services:
     build:
       context: .
       dockerfile: docker/engine/Dockerfile
-    image: audiostack/engine:${AUDIOSTACK_VERSION:-local}
+    image: ${AUDIOSTACK_REGISTRY:-audiostack}/engine:${AUDIOSTACK_VERSION:-local}
     restart: unless-stopped
     environment:
       ENGINE_TOKEN: ${ENGINE_TOKEN:?Run scripts/setup.sh to create .env}
@@ -113,7 +113,7 @@ services:
     build:
       context: .
       dockerfile: docker/server/Dockerfile
-    image: audiostack/server:${AUDIOSTACK_VERSION:-local}
+    image: ${AUDIOSTACK_REGISTRY:-audiostack}/server:${AUDIOSTACK_VERSION:-local}
     restart: unless-stopped
     environment:
       ENGINE_URL: http://engine:9100

@@ -1,0 +1,149 @@
+# Depot CI: the server packages and the whole stack in Docker. The four images
+# are built on Depot's builders with `depot bake` (shared layer cache), tested
+# together, and on main and on version tags published to two registries.
+#
+# AudioStack Link stays on GitHub Actions (.github/workflows/ci.yml): its
+# installer is tested on Windows, which Depot CI does not have.
+#
+# Images, {proxy,icecast-kh,engine,server} under:
+#   kzms2z74wl.registry.depot.dev/audiostack  private; the build pushes here
+#   ghcr.io/rivi-software/audiostack           public; tested images only
+# Tags:
+#   sha-<commit>   every push to main or a tag (in the Depot registry pushed
+#                  before the smoke test, on GHCR after it)
+#   main           the latest commit on main that passed the smoke test
+#   v1.2.0, latest a version tag that passed the smoke test (latest: not for
+#                  pre-releases such as v1.2.0-rc.1)
+#
+# GHCR needs the CI secret GHCR_TOKEN: a GitHub token with write:packages
+# (Depot CI's GITHUB_TOKEN cannot push to GitHub Packages).
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: depot-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DEPOT_PROJECT_ID: 8n0xhzb794
+  REGISTRY: kzms2z74wl.registry.depot.dev
+  # Image names in docker-compose.yml are ${AUDIOSTACK_REGISTRY}/<name>:${AUDIOSTACK_VERSION}.
+  AUDIOSTACK_REGISTRY: kzms2z74wl.registry.depot.dev/audiostack
+  GHCR: ghcr.io/rivi-software/audiostack
+
+jobs:
+  server:
+    name: Server packages
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Type check
+        run: bun run typecheck
+      - name: Unit tests
+        run: bun test
+      - name: Build the dashboard
+        run: bun run build:web
+      - name: Check a generated station script with Liquidsoap
+        # The same Liquidsoap as in the engine image.
+        run: |
+          version="$(sed -n 's/^ARG LIQUIDSOAP_VERSION=//p' docker/engine/Dockerfile)"
+          bun scripts/dev-gen.ts
+          docker run --rm \
+            -v "$PWD/packages/engine/liq:/app/liq:ro" -v "$PWD/.dev:/work:ro" \
+            "ghcr.io/savonet/liquidsoap:v$version" --check /work/liq/station.liq
+
+  stack:
+    name: Whole stack in Docker
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # Pushes only from main and version tags, never from pull requests.
+      PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write .env
+        # internal: certificates the proxy signs itself, as there is no DNS here.
+        run: scripts/setup.sh --stream-domain stream.audiostack.test --tls internal
+      - name: Choose the image tag
+        run: echo "AUDIOSTACK_VERSION=sha-${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+      - name: Log in to the Depot registry
+        if: env.PUBLISH
+        run: echo "$DEPOT_TOKEN" | docker login "$REGISTRY" -u x-token --password-stdin
+      - name: Build the images
+        # Depot CI hands trusted jobs a DEPOT_TOKEN. Pull requests from forks
+        # get none, so they build with the Docker on the runner instead.
+        run: |
+          if [ -z "${DEPOT_TOKEN:-}" ]; then
+            docker compose build
+            exit 0
+          fi
+          flags=(--load)
+          [ -n "$PUBLISH" ] && flags+=(--push)
+          depot bake --project "$DEPOT_PROJECT_ID" -f docker-compose.yml "${flags[@]}"
+      - name: Start
+        run: docker compose up -d --wait --wait-timeout 180
+      - name: Smoke test, with a studio sending over SRT
+        run: |
+          # The studio: the ffmpeg of the server image, sending a tone.
+          cat > "$RUNNER_TEMP/studio.sh" <<STUDIO
+          #!/bin/sh
+          exec docker run --rm --network host --entrypoint ffmpeg $AUDIOSTACK_REGISTRY/server:$AUDIOSTACK_VERSION \\
+            -hide_banner -loglevel error -re \\
+            -f lavfi -i "sine=frequency=440:sample_rate=48000,aformat=channel_layouts=stereo" \\
+            -c:a libopus -b:a 192k -f mpegts "\$1"
+          STUDIO
+          chmod +x "$RUNNER_TEMP/studio.sh"
+          # Listeners come in through the network card, as they do in production.
+          address="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+          scripts/smoke-test.sh \
+            --stream https://stream.audiostack.test \
+            --dashboard https://stream.audiostack.test:8443 \
+            --setup-code "$(sed -n 's/^SETUP_CODE=//p' .env)" \
+            --resolve-ip "$address" --insecure \
+            --srt-sender "$RUNNER_TEMP/studio.sh"
+      - name: Publish the tested images
+        if: env.PUBLISH
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+        run: |
+          tags=()
+          case "$GITHUB_REF" in
+            refs/heads/main) tags=(main) ;;
+            refs/tags/v*)
+              tags=("$GITHUB_REF_NAME")
+              case "$GITHUB_REF_NAME" in *-*) ;; *) tags+=(latest) ;; esac ;;
+          esac
+          targets=()
+          for tag in "${tags[@]}"; do targets+=("$AUDIOSTACK_REGISTRY:$tag"); done
+          if [ -n "${GHCR_TOKEN:-}" ]; then
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+            targets+=("$GHCR:$AUDIOSTACK_VERSION")
+            for tag in "${tags[@]}"; do targets+=("$GHCR:$tag"); done
+          else
+            echo "::warning::GHCR_TOKEN is not set: not publishing to $GHCR"
+          fi
+          for image in proxy icecast-kh engine server; do
+            flags=()
+            for target in "${targets[@]}"; do flags+=(-t "${target%:*}/$image:${target##*:}"); done
+            # Copies the manifest, and to GHCR the layers, registry to registry.
+            [ "${#flags[@]}" -gt 0 ] && docker buildx imagetools create "${flags[@]}" \
+              "$AUDIOSTACK_REGISTRY/$image:$AUDIOSTACK_VERSION"
+          done
+      - name: Show what the services logged
+        if: failure()
+        run: |
+          docker compose ps -a
+          docker compose logs --no-color --tail 300
