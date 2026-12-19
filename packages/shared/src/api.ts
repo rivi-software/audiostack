@@ -27,6 +27,7 @@
  *   GET    /api/stations/:id/logs               -> { lines: string[] }
  *   GET    /api/stations/:id/script             -> text/plain (generated Liquidsoap script)
  *   GET    /api/stations/:id/inputs/:inputId/client-config -> ClientConfig (download)
+ *   POST   /api/stations/:id/posthog/test       -> TestResult
  *
  *   GET    /api/listeners/current               -> CurrentListener[]
  *   GET    /api/listeners/history?range=&stationId= -> ListenerHistory
@@ -36,7 +37,6 @@
  *
  *   GET    /api/settings                        -> Settings
  *   PUT    /api/settings         Settings       -> Settings
- *   POST   /api/settings/posthog/test           -> TestResult
  *   POST   /api/settings/webhook/test           -> TestResult
  *
  *   GET    /api/users                           -> User[]
@@ -120,6 +120,17 @@ export interface ClientConfig {
   streamId: string;
 }
 
+/** How the delivery of one station's events to PostHog is going. */
+export interface PostHogStatus {
+  /** Switched on for the station, with a host and a key. */
+  enabled: boolean;
+  lastError: string | null;
+  lastSuccessAt: string | null;
+  /** Events waiting to be sent. */
+  queued: number;
+  sent: number;
+}
+
 export interface SystemInfo {
   version: string;
   /** Inclusive UDP port range published for SRT inputs. */
@@ -131,7 +142,8 @@ export interface SystemInfo {
   srtHost: string;
   engine: { ok: boolean; version: string | null; liquidsoapVersion: string | null; error: string | null };
   icecast: { ok: boolean; version: string | null; error: string | null };
-  posthog: { enabled: boolean; lastError: string | null; lastSuccessAt: string | null; queued: number; sent: number };
+  /** Keyed by station id. */
+  posthog: Record<string, PostHogStatus>;
 }
 
 export interface StreamListeners {

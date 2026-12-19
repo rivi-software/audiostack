@@ -18,6 +18,7 @@ export function toInput(station: Station): StationInput {
     maxListeners: station.maxListeners,
     hls: station.hls,
     icecastFallback: station.icecastFallback,
+    posthog: station.posthog,
   };
 }
 
@@ -55,13 +56,14 @@ export function saveEffect(station: Station, draft: StationInput): 'live' | 'res
   }
 }
 
-export type StationTab = 'live' | 'inputs' | 'streams' | 'emergency' | 'settings' | 'logs';
+export type StationTab = 'live' | 'inputs' | 'streams' | 'emergency' | 'analytics' | 'settings' | 'logs';
 
 const TAB_PREFIXES: Record<StationTab, string[]> = {
   live: [],
   inputs: ['inputs'],
   streams: ['streams', 'hls', 'maxListeners'],
   emergency: ['silence', 'icecastFallback'],
+  analytics: ['posthog'],
   settings: ['name', 'slug', 'description', 'genre', 'website', 'enabled', 'id'],
   logs: [],
 };
@@ -72,7 +74,7 @@ export function errorCount(errors: Record<string, string>, tab: StationTab): num
 }
 
 export function firstTabWithErrors(errors: Record<string, string>): StationTab | null {
-  const order: StationTab[] = ['inputs', 'streams', 'emergency', 'settings'];
+  const order: StationTab[] = ['inputs', 'streams', 'emergency', 'analytics', 'settings'];
   return order.find((tab) => errorCount(errors, tab) > 0) ?? null;
 }
 

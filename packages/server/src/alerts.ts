@@ -45,24 +45,32 @@ export function startAlerts(): void {
   onEvent((event) => {
     if (event.type.startsWith('config_') && event.level === 'info') return;
     const settings = getSettings();
-    const match = event.stationId ? listStations().find((s) => s.id === event.stationId) : undefined;
+    const stations = listStations();
+    const match = event.stationId ? stations.find((s) => s.id === event.stationId) : undefined;
     const station = match ? { id: match.id, slug: match.slug, name: match.name } : null;
+    const alert = event.level !== 'info' || RECOVERIES.has(event.type);
 
-    if (settings.alerts.webhookUrl && (event.level !== 'info' || RECOVERIES.has(event.type))) {
+    if (settings.alerts.webhookUrl && alert) {
       void postWebhook(settings.alerts.webhookUrl, payload(event, station)).then((result) => {
         if (!result.ok) console.warn(`alerts: webhook failed: ${result.error}`);
       });
     }
 
-    if (settings.posthog.operationalEvents) {
-      posthog.capture('station_event', station ? `station:${station.slug}` : 'audiostack', {
-        type: event.type,
-        level: event.level,
-        message: event.message,
-        station_id: station?.id ?? '',
-        station_slug: station?.slug ?? '',
-        station_name: station?.name ?? '',
-      });
+    const properties = {
+      type: event.type,
+      level: event.level,
+      message: event.message,
+      station_id: station?.id ?? '',
+      station_slug: station?.slug ?? '',
+      station_name: station?.name ?? '',
+    };
+    if (match) {
+      if (match.posthog.operationalEvents) posthog.capture(match, 'station_event', `station:${match.slug}`, properties);
+    } else if (event.stationId === null && alert) {
+      // The engine or Icecast going down or coming back concerns every station on air.
+      // Who changed a setting or an account is no station's business.
+      const onAir = stations.filter((s) => s.enabled && s.posthog.operationalEvents);
+      posthog.captureOncePerProject(onAir, 'station_event', 'audiostack', properties);
     }
   });
 }

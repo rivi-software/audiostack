@@ -103,7 +103,9 @@ const events = async () => (await api('GET', '/api/events?limit=500')).data as E
 
 // --- Stand-ins for PostHog and the alert webhook -----------------------------
 
-const posthogEvents: { event: string; distinct_id: string; properties: Record<string, any> }[] = [];
+// Every station has its own PostHog project: the key says which one an event was sent to.
+const POSTHOG_KEYS = ['phc_e2e_test', 'phc_e2e_second'];
+const posthogEvents: { api_key: string; event: string; distinct_id: string; properties: Record<string, any> }[] = [];
 const webhookCalls: { level: string; type: string; text: string }[] = [];
 const mock = Bun.serve({
   port: MOCK_PORT,
@@ -112,8 +114,8 @@ const mock = Bun.serve({
     const path = new URL(req.url).pathname;
     const body = (await req.json().catch(() => ({}))) as any;
     if (path === '/batch/') {
-      if (body.api_key !== 'phc_e2e_test') return new Response('bad key', { status: 401 });
-      posthogEvents.push(...(body.batch ?? []));
+      if (!POSTHOG_KEYS.includes(body.api_key)) return new Response('bad key', { status: 401 });
+      posthogEvents.push(...(body.batch ?? []).map((event: any) => ({ ...event, api_key: body.api_key })));
     } else if (path === '/webhook') {
       webhookCalls.push(body);
     }
@@ -227,17 +229,11 @@ try {
   check('session cookie is HttpOnly and SameSite=Strict', /HttpOnly/i.test(setup.res.headers.get('set-cookie') ?? '') && /SameSite=Strict/i.test(setup.res.headers.get('set-cookie') ?? ''));
   void savedCookie;
 
-  section('Settings, PostHog and webhook tests');
+  section('Settings and webhook test');
   const settings = (await api('GET', '/api/settings')).data as Settings;
   settings.analytics = { pollIntervalSec: 5, retentionDays: 30, minSessionSec: 3 };
-  settings.posthog = { ...settings.posthog, enabled: true, host: `http://${HOST_FROM_CONTAINERS}:${MOCK_PORT}`, apiKey: 'phc_e2e_test', sendIp: true, snapshotIntervalMin: 1 };
   settings.alerts.webhookUrl = `http://${HOST_FROM_CONTAINERS}:${MOCK_PORT}/webhook`;
-  check('PostHog without a key is refused', (await api('PUT', '/api/settings', { ...settings, posthog: { ...settings.posthog, apiKey: '' } })).status === 400);
   check('settings saved', (await api('PUT', '/api/settings', settings)).status === 200);
-  const phTest = await api('POST', '/api/settings/posthog/test', {});
-  check('PostHog test event accepted', phTest.data.ok === true, JSON.stringify(phTest.data));
-  check('PostHog test event arrived', posthogEvents.some((e) => e.event === 'audiostack_test'));
-  check('PostHog test reports a wrong key', (await api('POST', '/api/settings/posthog/test', { posthog: { apiKey: 'phc_wrong' } })).data.ok === false);
   check('webhook test arrives', (await api('POST', '/api/settings/webhook/test', {})).data.ok === true && webhookCalls.some((c) => c.type === 'test'));
 
   section('Create a station');
@@ -249,7 +245,7 @@ try {
   let live = (await snapshot()).stations[station.id]?.live;
   check('nothing on air yet, and no emergency file', live?.active === 'none' && live.fallbackFile === false);
   check('Icecast mounts connected', live?.icecast.length === 2 && live.icecast.every((o) => o.connected));
-  const system = (await api('GET', '/api/system')).data as SystemInfo;
+  let system = (await api('GET', '/api/system')).data as SystemInfo;
   check('system reports engine, Liquidsoap and Icecast-KH', system.engine.ok && system.engine.liquidsoapVersion === '2.4.7' && /kh/i.test(system.icecast.version ?? ''), JSON.stringify(system.icecast));
 
   section('Validation');
@@ -290,6 +286,23 @@ try {
   res = await api('PUT', `/api/stations/${station.id}`, edit);
   station = (res.data as SaveStationResponse).station;
   check('silence settings apply without a restart', res.data.apply?.action === 'unchanged' && (await snapshot()).stations[station.id]?.pid === pidBefore);
+
+  section('PostHog is set per station');
+  const posthogHost = `http://${HOST_FROM_CONTAINERS}:${MOCK_PORT}`;
+  check('a new station starts with PostHog off', station.posthog.enabled === false && system.posthog[station.id]?.enabled === false, JSON.stringify(system.posthog));
+  bad = draft();
+  bad.posthog = { ...bad.posthog, enabled: true, host: posthogHost, apiKey: '' };
+  res = await api('PUT', `/api/stations/${station.id}`, bad);
+  check('PostHog without a key is refused with a field error', res.status === 400 && 'posthog.apiKey' in (res.data.fields ?? {}), JSON.stringify(res.data));
+  edit = draft();
+  edit.posthog = { ...edit.posthog, enabled: true, host: posthogHost, apiKey: POSTHOG_KEYS[0]!, sendIp: true, snapshotIntervalMin: 1 };
+  res = await api('PUT', `/api/stations/${station.id}`, edit);
+  station = (res.data as SaveStationResponse).station;
+  check('PostHog settings apply without a restart', res.status === 200 && station.posthog.enabled && res.data.apply?.action === 'unchanged' && (await snapshot()).stations[station.id]?.pid === pidBefore, JSON.stringify(res.data.apply));
+  const phTest = await api('POST', `/api/stations/${station.id}/posthog/test`, {});
+  check('PostHog test event accepted', phTest.data.ok === true, JSON.stringify(phTest.data));
+  check('PostHog test event arrived, and names the station', posthogEvents.some((e) => e.event === 'audiostack_test' && e.properties.station_slug === 'e2e-fm'));
+  check('PostHog test reports a wrong key', (await api('POST', `/api/stations/${station.id}/posthog/test`, { posthog: { apiKey: 'phc_wrong' } })).data.ok === false);
 
   section('Emergency file');
   mkdirSync(`${root}.dev/e2e`, { recursive: true });
@@ -471,6 +484,35 @@ try {
   const history = (await api('GET', `/api/listeners/history?range=1h&stationId=${station.id}`)).data;
   check('history has one point per minute', history.times.length === 60 && history.stepSec === 60);
   await waitFor('PostHog receives listener snapshots', async () => posthogEvents.some((e) => e.event === 'listeners_snapshot' && e.properties.scope === 'station'), 80_000);
+
+  section('A second station sends to its own PostHog project');
+  let second = (await api('POST', '/api/stations', { name: 'Second FM' })).data as Station;
+  {
+    const { fallback, metadataToken, createdAt, updatedAt, ...input } = second;
+    res = await api('PUT', `/api/stations/${second.id}`, { ...input, posthog: { ...input.posthog, enabled: true, host: posthogHost, apiKey: POSTHOG_KEYS[1]! } });
+    second = (res.data as SaveStationResponse).station;
+  }
+  check('it has its own key, and the first station keeps its own', res.status === 200 && second.posthog.apiKey === POSTHOG_KEYS[1] && ((await api('GET', `/api/stations/${station.id}`)).data as Station).posthog.apiKey === POSTHOG_KEYS[0]);
+  await waitFor('the second station is running', async () => {
+    const s = (await snapshot()).stations[second.id];
+    return s?.state === 'running' && s.live?.icecast.every((o) => o.connected);
+  });
+  const l6 = listen(`${ICECAST}${second.streams.find((s) => s.output === 'icecast' && s.codec === 'mp3')!.mount}`, 'e2e-second-station/1.0');
+  await waitFor(
+    'its listener is reported to its own project',
+    async () => posthogEvents.some((e) => e.api_key === POSTHOG_KEYS[1] && e.event === 'listener_session_started' && e.properties.station_slug === 'second-fm'),
+    40_000,
+  );
+  const strays = posthogEvents.filter((e) => e.api_key !== (e.properties.station_slug === 'second-fm' ? POSTHOG_KEYS[1] : POSTHOG_KEYS[0]));
+  check('no event of one station reached the project of the other', strays.length === 0, JSON.stringify(strays.slice(0, 3)));
+  system = (await api('GET', '/api/system')).data as SystemInfo;
+  check(
+    'delivery is reported per station',
+    [station.id, second.id].every((id) => system.posthog[id]?.enabled === true && system.posthog[id].lastError === null && system.posthog[id].sent > 0),
+    JSON.stringify(system.posthog),
+  );
+  l6.stop();
+  check('second station deleted', (await api('DELETE', `/api/stations/${second.id}`)).status === 200);
 
   section('Users');
   const user = await api('POST', '/api/users', { username: 'operator', password: 'another-long-password' });

@@ -1,6 +1,6 @@
-import type { Settings } from '@audiostack/shared';
+import type { PostHogSettings, PostHogStatus, Station } from '@audiostack/shared';
 import { VERSION } from './config.ts';
-import { getSettings } from './settings.ts';
+import { listStations } from './stations.ts';
 
 interface QueuedEvent {
   event: string;
@@ -9,52 +9,87 @@ interface QueuedEvent {
   timestamp: string;
 }
 
+/** The events of one station on their way to its PostHog project. */
+interface Channel {
+  queue: QueuedEvent[];
+  flushing: boolean;
+  retryAt: number;
+  retryDelayMs: number;
+  sent: number;
+  lastError: string | null;
+  lastSuccessAt: string | null;
+}
+
 const FLUSH_INTERVAL_MS = 10_000;
 const BATCH_SIZE = 200;
-/** Events kept while PostHog is unreachable. Older ones are dropped first. */
+/** Events kept per station while PostHog is unreachable. Older ones are dropped first. */
 const MAX_QUEUE = 20_000;
+
+function ready(settings: PostHogSettings): boolean {
+  return settings.enabled && settings.apiKey !== '' && settings.host !== '';
+}
+
+async function post(settings: PostHogSettings, batch: QueuedEvent[]): Promise<void> {
+  const res = await fetch(`${settings.host.replace(/\/+$/, '')}/batch/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ api_key: settings.apiKey, batch }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) {
+    const text = (await res.text().catch(() => '')).slice(0, 200);
+    throw new Error(`PostHog answered HTTP ${res.status}${text ? `: ${text}` : ''}`);
+  }
+}
 
 /**
  * Sends events to PostHog's batch capture endpoint.
  *
- * Events are queued and sent in the background, so a slow or unreachable
- * PostHog never holds up polling. All events are anonymous
- * ($process_person_profile = false): listeners are not people we identify.
+ * Every station has its own PostHog settings, so every station has its own
+ * queue: a project that is unreachable or refuses its key holds up no other
+ * station. Events are sent in the background, so a slow PostHog never holds up
+ * polling. All events are anonymous ($process_person_profile = false):
+ * listeners are not people we identify.
  */
 class PostHogClient {
-  private queue: QueuedEvent[] = [];
-  private flushing = false;
-  private retryAt = 0;
-  private retryDelayMs = FLUSH_INTERVAL_MS;
-  sent = 0;
-  lastError: string | null = null;
-  lastSuccessAt: string | null = null;
+  /** Keyed by station id. */
+  private readonly channels = new Map<string, Channel>();
 
   constructor() {
-    setInterval(() => void this.flush(), FLUSH_INTERVAL_MS);
+    setInterval(() => this.flush(), FLUSH_INTERVAL_MS);
   }
 
-  get queued(): number {
-    return this.queue.length;
+  private channel(stationId: string): Channel {
+    let channel = this.channels.get(stationId);
+    if (!channel) {
+      channel = { queue: [], flushing: false, retryAt: 0, retryDelayMs: FLUSH_INTERVAL_MS, sent: 0, lastError: null, lastSuccessAt: null };
+      this.channels.set(stationId, channel);
+    }
+    return channel;
   }
 
-  private get settings(): Settings['posthog'] {
-    return getSettings().posthog;
-  }
-
-  get enabled(): boolean {
-    const s = this.settings;
-    return s.enabled && s.apiKey !== '' && s.host !== '';
+  status(station: Station): PostHogStatus {
+    const channel = this.channels.get(station.id);
+    return {
+      enabled: ready(station.posthog),
+      lastError: channel?.lastError ?? null,
+      lastSuccessAt: channel?.lastSuccessAt ?? null,
+      queued: channel?.queue.length ?? 0,
+      sent: channel?.sent ?? 0,
+    };
   }
 
   /**
-   * Queue an event. `ip` is only attached when the operator allows it; without
-   * it GeoIP is switched off, otherwise PostHog would locate this server.
+   * Queue an event for the PostHog project of `station`. `ip` is only attached
+   * when the station allows it; without it GeoIP is switched off, otherwise
+   * PostHog would locate this server.
    */
-  capture(event: string, distinctId: string, properties: Record<string, unknown>, options: { ip?: string; time?: Date } = {}): void {
-    if (!this.enabled) return;
-    const withIp = this.settings.sendIp && options.ip;
-    this.queue.push({
+  capture(station: Station, event: string, distinctId: string, properties: Record<string, unknown>, options: { ip?: string; time?: Date } = {}): void {
+    const settings = station.posthog;
+    if (!ready(settings)) return;
+    const withIp = settings.sendIp && options.ip;
+    const channel = this.channel(station.id);
+    channel.queue.push({
       event,
       distinct_id: distinctId.slice(0, 200),
       properties: {
@@ -66,75 +101,86 @@ class PostHogClient {
       },
       timestamp: (options.time ?? new Date()).toISOString(),
     });
-    if (this.queue.length > MAX_QUEUE) this.queue.splice(0, this.queue.length - MAX_QUEUE);
-    if (this.queue.length >= BATCH_SIZE) void this.flush();
+    if (channel.queue.length > MAX_QUEUE) channel.queue.splice(0, channel.queue.length - MAX_QUEUE);
+    if (channel.queue.length >= BATCH_SIZE) void this.flushChannel(channel, station);
   }
 
-  private async post(batch: QueuedEvent[]): Promise<void> {
-    const s = this.settings;
-    const res = await fetch(`${s.host.replace(/\/+$/, '')}/batch/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ api_key: s.apiKey, batch }),
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!res.ok) {
-      const text = (await res.text().catch(() => '')).slice(0, 200);
-      throw new Error(`PostHog answered HTTP ${res.status}${text ? `: ${text}` : ''}`);
+  /**
+   * Queue an event that is not about one station, such as the engine going
+   * down. Stations that share a PostHog project get it once between them.
+   */
+  captureOncePerProject(stations: Station[], event: string, distinctId: string, properties: Record<string, unknown>): void {
+    const told = new Set<string>();
+    for (const station of stations) {
+      const project = `${station.posthog.host}\n${station.posthog.apiKey}`;
+      if (!ready(station.posthog) || told.has(project)) continue;
+      told.add(project);
+      this.capture(station, event, distinctId, properties);
     }
   }
 
-  async flush(): Promise<void> {
-    if (this.flushing || this.queue.length === 0) return;
-    if (!this.enabled) {
-      this.queue = [];
+  private flush(): void {
+    if (this.channels.size === 0) return;
+    const stations = new Map(listStations().map((s) => [s.id, s]));
+    for (const [stationId, channel] of this.channels) {
+      const station = stations.get(stationId);
+      // A deleted station takes its settings with it: nowhere left to send to.
+      if (!station) this.channels.delete(stationId);
+      else void this.flushChannel(channel, station);
+    }
+  }
+
+  private async flushChannel(channel: Channel, station: Station): Promise<void> {
+    const settings = station.posthog;
+    if (channel.flushing || channel.queue.length === 0) return;
+    if (!ready(settings)) {
+      channel.queue = [];
       return;
     }
-    if (Date.now() < this.retryAt) return;
-    this.flushing = true;
+    if (Date.now() < channel.retryAt) return;
+    channel.flushing = true;
     try {
-      while (this.queue.length > 0) {
-        const batch = this.queue.slice(0, BATCH_SIZE);
-        await this.post(batch);
+      while (channel.queue.length > 0) {
+        const batch = channel.queue.slice(0, BATCH_SIZE);
+        await post(settings, batch);
         // Only drop what was accepted; new events may have been queued meanwhile.
-        this.queue.splice(0, batch.length);
-        this.sent += batch.length;
-        this.lastSuccessAt = new Date().toISOString();
-        this.lastError = null;
-        this.retryDelayMs = FLUSH_INTERVAL_MS;
+        channel.queue.splice(0, batch.length);
+        channel.sent += batch.length;
+        channel.lastSuccessAt = new Date().toISOString();
+        channel.lastError = null;
+        channel.retryDelayMs = FLUSH_INTERVAL_MS;
       }
     } catch (err) {
-      this.lastError = err instanceof Error ? err.message : String(err);
-      this.retryAt = Date.now() + this.retryDelayMs;
-      this.retryDelayMs = Math.min(this.retryDelayMs * 2, 5 * 60_000);
-      console.warn(`posthog: ${this.lastError} (${this.queue.length} events waiting)`);
+      channel.lastError = err instanceof Error ? err.message : String(err);
+      channel.retryAt = Date.now() + channel.retryDelayMs;
+      channel.retryDelayMs = Math.min(channel.retryDelayMs * 2, 5 * 60_000);
+      console.warn(`posthog: ${station.slug}: ${channel.lastError} (${channel.queue.length} events waiting)`);
     } finally {
-      this.flushing = false;
+      channel.flushing = false;
     }
   }
 
-  /** Send one event right now with the given (possibly unsaved) settings. */
-  async test(settings: Settings['posthog']): Promise<{ ok: boolean; error?: string }> {
+  /** Send one event for `station` right now with the given (possibly unsaved) settings. */
+  async test(station: Station, settings: PostHogSettings): Promise<{ ok: boolean; error?: string }> {
     if (!settings.apiKey || !settings.host) return { ok: false, error: 'Fill in the host and the project API key first' };
     try {
-      const res = await fetch(`${settings.host.replace(/\/+$/, '')}/batch/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          api_key: settings.apiKey,
-          batch: [
-            {
-              event: 'audiostack_test',
-              distinct_id: 'audiostack-test',
-              properties: { $process_person_profile: false, $geoip_disable: true, $lib: 'audiostack', $lib_version: VERSION },
-              timestamp: new Date().toISOString(),
-            },
-          ],
-        }),
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (res.ok) return { ok: true };
-      return { ok: false, error: `PostHog answered HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}` };
+      await post(settings, [
+        {
+          event: 'audiostack_test',
+          distinct_id: 'audiostack-test',
+          properties: {
+            station_id: station.id,
+            station_slug: station.slug,
+            station_name: station.name,
+            $process_person_profile: false,
+            $geoip_disable: true,
+            $lib: 'audiostack',
+            $lib_version: VERSION,
+          },
+          timestamp: new Date().toISOString(),
+        },
+      ]);
+      return { ok: true };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }

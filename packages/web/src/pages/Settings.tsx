@@ -1,23 +1,23 @@
-import { SettingsSchema, type Settings, type TestResult, type User } from '@audiostack/shared';
+import { SettingsSchema, type Settings, type User } from '@audiostack/shared';
 import { useEffect, useMemo, useState } from 'react';
 import { useLocation } from 'wouter';
+import { TestButton } from '../components/TestButton.tsx';
 import { api, ApiFailure, errorMessage } from '../lib/api.ts';
 import { useData, useSession } from '../lib/data.tsx';
-import { formatAgo, formatCount, formatDateTime } from '../lib/format.ts';
+import { formatCount, formatDateTime } from '../lib/format.ts';
 import { useDocumentTitle, useQuery } from '../lib/hooks.ts';
 import { fieldErrors } from '../lib/validation.ts';
-import { StatusBadge } from '../ui/Badge.tsx';
 import { Button, IconButton } from '../ui/Button.tsx';
 import { ConfirmDialog, Dialog } from '../ui/Dialog.tsx';
-import { Field, NumberInput, TextInput, Toggle } from '../ui/Field.tsx';
-import { IconGlobe, IconKey, IconListeners, IconSend, IconTrash, IconUserPlus, IconUsers, IconWarning } from '../ui/icons.ts';
+import { Field, NumberInput, TextInput } from '../ui/Field.tsx';
+import { IconGlobe, IconKey, IconListeners, IconSend, IconTrash, IconUserPlus, IconUsers } from '../ui/icons.ts';
 import { Alert, Card, CardHeader, PageHeader, SaveBar, Spinner } from '../ui/misc.tsx';
 import { TabPanel, Tabs, type TabItem } from '../ui/Tabs.tsx';
 import { useToast } from '../ui/Toast.tsx';
 
 type SettingsTab = 'general' | 'analytics' | 'alerts' | 'users';
 const TAB_IDS: SettingsTab[] = ['general', 'analytics', 'alerts', 'users'];
-const TAB_PREFIX: Record<SettingsTab, string[]> = { general: ['publicStreamUrl', 'srtHost'], analytics: ['analytics', 'posthog'], alerts: ['alerts'], users: [] };
+const TAB_PREFIX: Record<SettingsTab, string[]> = { general: ['publicStreamUrl', 'srtHost'], analytics: ['analytics'], alerts: ['alerts'], users: [] };
 
 function validate(settings: Settings): Record<string, string> {
   const result = SettingsSchema.safeParse(settings);
@@ -27,44 +27,6 @@ function validate(settings: Settings): Record<string, string> {
 
 function countErrors(errors: Record<string, string>, tab: SettingsTab): number {
   return Object.keys(errors).filter((path) => TAB_PREFIX[tab].some((prefix) => path === prefix || path.startsWith(`${prefix}.`))).length;
-}
-
-/** A "send a test" button with its result shown next to it. */
-function TestButton({ path, label, disabled, disabledHint, okText }: { path: string; label: string; disabled: boolean; disabledHint: string; okText: string }) {
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<TestResult | null>(null);
-  const run = async () => {
-    setBusy(true);
-    setResult(null);
-    try {
-      setResult(await api.post<TestResult>(path));
-    } catch (cause) {
-      setResult({ ok: false, error: errorMessage(cause) });
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-      <Button icon={<IconSend />} onClick={() => void run()} loading={busy} disabled={disabled}>
-        {label}
-      </Button>
-      <span role="status" className="min-w-0 text-[13px]">
-        {disabled ? (
-          <span className="text-ink-3">{disabledHint}</span>
-        ) : result ? (
-          result.ok ? (
-            <StatusBadge tone="good">{okText}</StatusBadge>
-          ) : (
-            <span className="inline-flex items-start gap-1 text-critical-ink">
-              <IconWarning aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-              <span className="break-words">Failed: {result.error ?? 'no details'}</span>
-            </span>
-          )
-        ) : null}
-      </span>
-    </div>
-  );
 }
 
 function UsersSection() {
@@ -350,8 +312,6 @@ export function SettingsPage({ tab }: { tab?: string }) {
     }
   };
 
-  const posthog = system?.posthog;
-
   return (
     <>
       <PageHeader title="Settings" description="These apply to the whole installation, not to one station." />
@@ -401,81 +361,9 @@ export function SettingsPage({ tab }: { tab?: string }) {
               </div>
             </Card>
 
-            <Card>
-              <CardHeader
-                title="PostHog"
-                description="Sends an event when a listener starts and stops, so you can analyse audience, players and countries in PostHog."
-                actions={
-                  posthog ? (
-                    <StatusBadge tone={!posthog.enabled ? 'neutral' : posthog.lastError ? 'warning' : 'good'}>
-                      {!posthog.enabled ? 'Off' : posthog.lastError ? 'Failing' : posthog.lastSuccessAt ? `Sent ${formatAgo(posthog.lastSuccessAt)}` : 'On, nothing sent yet'}
-                    </StatusBadge>
-                  ) : null
-                }
-              />
-              <div className="space-y-4 p-4">
-                <Toggle
-                  label="Send listener events to PostHog"
-                  checked={draft.posthog.enabled}
-                  onChange={(enabled) => set((s) => ({ ...s, posthog: { ...s.posthog, enabled } }))}
-                  description="Listener statistics in this dashboard work with or without PostHog."
-                />
-                {posthog?.enabled && posthog.lastError ? (
-                  <Alert tone="warning" title="The last delivery failed">
-                    {posthog.lastError} {posthog.queued > 0 ? `${formatCount(posthog.queued)} events are waiting and will be retried.` : ''}
-                  </Alert>
-                ) : null}
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="PostHog host" hint="https://eu.i.posthog.com or https://us.i.posthog.com, or your own." error={errors['posthog.host']}>
-                    <TextInput type="url" value={draft.posthog.host} onChange={(host) => set((s) => ({ ...s, posthog: { ...s.posthog, host: host.trim() } }))} placeholder="https://eu.i.posthog.com" />
-                  </Field>
-                  <Field label="Project API key" hint='Starts with "phc_". Found in PostHog under Project settings.' error={errors['posthog.apiKey']}>
-                    <TextInput value={draft.posthog.apiKey} onChange={(apiKey) => set((s) => ({ ...s, posthog: { ...s.posthog, apiKey: apiKey.trim() } }))} mono spellCheck={false} autoComplete="off" placeholder="phc_..." />
-                  </Field>
-                </div>
-                <div className="space-y-3 border-t border-line pt-4">
-                  <Toggle
-                    label="Send the listener's IP address"
-                    checked={draft.posthog.sendIp}
-                    onChange={(sendIp) => set((s) => ({ ...s, posthog: { ...s.posthog, sendIp } }))}
-                    description='PostHog uses it to add country and city. Turn on "Discard client IP data" in PostHog if you do not want it stored there.'
-                  />
-                  <Toggle
-                    label="New anonymous ID per listener every day"
-                    checked={draft.posthog.rotateIdsDaily}
-                    onChange={(rotateIdsDaily) => set((s) => ({ ...s, posthog: { ...s.posthog, rotateIdsDaily } }))}
-                    description="More private, but returning listeners can no longer be recognised across days."
-                  />
-                  <Toggle
-                    label="Also send station events"
-                    checked={draft.posthog.operationalEvents}
-                    onChange={(operationalEvents) => set((s) => ({ ...s, posthog: { ...s.posthog, operationalEvents } }))}
-                    description="Failovers and studio connects and disconnects, so you can line them up with listener numbers."
-                  />
-                </div>
-                <div className="grid gap-4 border-t border-line pt-4 sm:grid-cols-2">
-                  <Field label="Listener count snapshot every" hint="One event per stream with the current listener count. 0 turns it off." error={errors['posthog.snapshotIntervalMin']}>
-                    <NumberInput
-                      value={draft.posthog.snapshotIntervalMin}
-                      onChange={(v) => set((s) => ({ ...s, posthog: { ...s.posthog, snapshotIntervalMin: Math.round(v) } }))}
-                      min={0}
-                      max={1440}
-                      step={1}
-                      suffix="min"
-                    />
-                  </Field>
-                </div>
-                <div className="border-t border-line pt-4">
-                  <TestButton
-                    path="/settings/posthog/test"
-                    label="Send test event"
-                    disabled={dirty || !saved.posthog.enabled || !saved.posthog.apiKey}
-                    disabledHint={dirty ? 'Save first. The test uses the saved settings.' : 'Turn PostHog on and enter a key to test.'}
-                    okText="Sent. Look under Activity in PostHog; it can take a minute to show up."
-                  />
-                </div>
-              </div>
-            </Card>
+            <p className="rounded-md bg-sunken px-3 py-2 text-[13px] text-ink-2">
+              PostHog is set per station, so every station can send to its own PostHog project. Open a station and go to <span className="font-medium text-ink">Analytics</span>.
+            </p>
           </>
         ) : null}
 
