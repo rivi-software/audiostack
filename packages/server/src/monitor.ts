@@ -9,6 +9,9 @@ import { listStations } from './stations.ts';
 
 type Subscriber = (snapshot: LiveSnapshot) => void;
 
+/** A full station is reported once, and again only after it had room for this long. */
+const FULL_REPORT_QUIET_MS = 15 * 60_000;
+
 /**
  * Watches the engine and Icecast once per second, turns changes into events
  * (failover, input lost, silence, recovery) and feeds the dashboard's live view.
@@ -24,6 +27,8 @@ class Monitor {
   private engineWasOk: boolean | null = null;
   private icecastWasOk: boolean | null = null;
   private resyncing = false;
+  /** When each station last turned a listener away, by station id. */
+  private readonly turnedAwayAt = new Map<string, number>();
 
   start(): void {
     setInterval(() => void this.tick(), 1000);
@@ -102,6 +107,15 @@ class Monitor {
     const id = station.id;
     const nameOf = (source: string) =>
       source === FALLBACK_SOURCE ? 'the emergency file' : source === NO_SOURCE ? 'silence' : `"${station.inputs.find((i) => i.id === source)?.name ?? source}"`;
+
+    // The engine counts the listeners a full station turns away. The count starts again when the engine restarts.
+    if (before && station.maxListeners > 0 && (now.refusedListeners ?? 0) > (before.refusedListeners ?? 0)) {
+      const last = this.turnedAwayAt.get(id);
+      this.turnedAwayAt.set(id, Date.now());
+      if (last === undefined || Date.now() - last > FULL_REPORT_QUIET_MS) {
+        recordEvent(id, 'warning', 'listener_limit', `The station is full: it has reached its limit of ${station.maxListeners} listeners. New listeners are turned away until others leave.`);
+      }
+    }
 
     if (before && before.state !== now.state && now.state === 'crashed') {
       recordEvent(id, 'error', 'station_crashed', `The station process stopped unexpectedly and is being restarted. ${now.error ?? ''}`.trim().slice(0, 1000));

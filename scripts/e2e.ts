@@ -196,6 +196,19 @@ function listenHls(masterUrl: string, userAgent: string): { stop: () => void; se
   return { stop: () => (running = false), segments: () => segments, error: () => error };
 }
 
+/** One attempt to tune in to an Icecast mount: what the server answers, without staying connected. */
+async function tuneIn(url: string): Promise<{ status: number; statusText: string }> {
+  const controller = new AbortController();
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': 'e2e-late-listener/1.0' }, signal: controller.signal });
+    return { status: res.status, statusText: res.statusText };
+  } catch {
+    return { status: 0, statusText: 'no answer' };
+  } finally {
+    controller.abort();
+  }
+}
+
 // ---------------------------------------------------------------------------
 
 try {
@@ -345,6 +358,69 @@ try {
   check('MP3 listener stayed connected and kept receiving audio', !l1.closed() && l1.bytes() > before + 30_000, `closed=${l1.closed()} +${l1.bytes() - before} bytes`);
   check('AAC listener stayed connected', !l2.closed(), l2.info());
   await waitFor('studio is back on air after the restart', async () => (await snapshot()).stations[station.id]?.live?.active === main.id, 30_000);
+
+  section('Listener limit');
+  // Three listeners are connected: MP3 and AAC on Icecast, one on HLS.
+  const pidBeforeLimit = (await snapshot()).stations[station.id]?.pid;
+  bad = draft();
+  bad.maxListeners = -5;
+  res = await api('PUT', `/api/stations/${station.id}`, bad);
+  check('a negative limit is refused with a field error', res.status === 400 && 'maxListeners' in (res.data.fields ?? {}), JSON.stringify(res.data));
+  edit = draft();
+  edit.maxListeners = 4;
+  res = await api('PUT', `/api/stations/${station.id}`, edit);
+  station = (res.data as SaveStationResponse).station;
+  check('a listener limit is saved without a restart', res.status === 200 && station.maxListeners === 4 && res.data.apply?.action === 'unchanged' && (await snapshot()).stations[station.id]?.pid === pidBeforeLimit, JSON.stringify(res.data.apply));
+  const opus = station.streams.find((s) => s.output === 'icecast' && s.codec === 'opus')!;
+  const flac = station.streams.find((s) => s.output === 'icecast' && s.codec === 'flac')!;
+  const hlsStream = station.streams.find((s) => s.output === 'hls')!;
+  const l4 = listen(`${ICECAST}${opus.mount}`, 'Lavf/61.7.100');
+  await waitFor('the fourth listener gets the last place', async () => l4.bytes() > 5000, 20_000);
+  // Icecast needs a few seconds to load its new configuration. From then on it asks the engine.
+  await waitFor('a full station turns an Icecast listener away with "403 Station is full"', async () => {
+    const answer = await tuneIn(`${ICECAST}${mp3.mount}`);
+    return answer.status === 403 && answer.statusText === 'Station is full';
+  }, 30_000);
+  const others = await Promise.all([aac, opus, flac].map((s) => tuneIn(`${ICECAST}${s.mount}`)));
+  check('on every mount of the station', others.every((answer) => answer.status === 403), JSON.stringify(others));
+  const fullMaster = await fetch(`${HLS}/hls/${station.slug}/master.m3u8`);
+  check('and an HLS player with 503', fullMaster.status === 503 && fullMaster.headers.get('retry-after') === '30', `HTTP ${fullMaster.status}`);
+  const fullRendition = await fetch(`${HLS}/hls/${station.slug}/v_${hlsStream.id}.m3u8?sid=e2enewsession01`);
+  check('also when the player skips the master playlist', fullRendition.status === 503, `HTTP ${fullRendition.status}`);
+  const heard = { mp3: l1.bytes(), opus: l4.bytes(), hls: l3.segments() };
+  await waitFor('listeners who are in keep listening, on Icecast and on HLS', async () => l1.bytes() > heard.mp3 + 30_000 && l4.bytes() > heard.opus + 5000 && l3.segments() > heard.hls && !l2.closed(), 30_000);
+  await waitFor('the full station is reported as an event', async () => (await events()).some((e) => e.type === 'listener_limit' && e.level === 'warning' && e.stationId === station.id), 10_000);
+  await waitFor('and to the alert webhook', async () => webhookCalls.some((c) => c.type === 'listener_limit'), 10_000);
+  check('the engine counts the listeners it turned away', ((await snapshot()).stations[station.id]?.refusedListeners ?? 0) >= 6, String((await snapshot()).stations[station.id]?.refusedListeners));
+  await waitFor('the dashboard counts four listeners', async () => (await snapshot()).listeners[station.id]?.total === 4, 20_000);
+
+  edit = draft();
+  edit.maxListeners = 5;
+  const xmlBefore = await Bun.file(`${root}.dev/iceconfig/icecast.xml`).text();
+  res = await api('PUT', `/api/stations/${station.id}`, edit);
+  station = (res.data as SaveStationResponse).station;
+  check('raising the limit needs no restart and no Icecast reload', res.data.apply?.action === 'unchanged' && (await Bun.file(`${root}.dev/iceconfig/icecast.xml`).text()) === xmlBefore);
+  const l5 = listen(`${ICECAST}${mp3.mount}`, 'e2e-fifth-listener/1.0');
+  await waitFor('the next listener gets in at once', async () => l5.bytes() > 20_000, 10_000);
+  check('and the station is full again', (await tuneIn(`${ICECAST}${aac.mount}`)).status === 403);
+  const beforeLimitRestart = l1.bytes();
+  res = await api('POST', `/api/stations/${station.id}/restart`);
+  await Bun.sleep(3000);
+  check(
+    'a restart keeps the Icecast listeners of a station with a limit',
+    res.status === 200 && !l1.closed() && !l2.closed() && !l5.closed() && l1.bytes() > beforeLimitRestart + 30_000,
+    `HTTP ${res.status} closed=${l1.closed()},${l2.closed()},${l5.closed()} +${l1.bytes() - beforeLimitRestart} bytes`,
+  );
+  await waitFor('studio is back on air after that restart', async () => (await snapshot()).stations[station.id]?.live?.active === main.id, 30_000);
+  l4.stop();
+  l5.stop();
+  await waitFor('a place that comes free is given to the next listener', async () => (await tuneIn(`${ICECAST}${aac.mount}`)).status === 200, 10_000);
+
+  edit = draft();
+  edit.maxListeners = 0;
+  res = await api('PUT', `/api/stations/${station.id}`, edit);
+  station = (res.data as SaveStationResponse).station;
+  check('the limit can be removed again', res.status === 200 && station.maxListeners === 0 && !(await Bun.file(`${root}.dev/iceconfig/icecast.xml`).text()).includes('<authentication type'));
 
   section('Failover');
   startSender('as-e2e-studio', main.port, main.passphrase, 'volume=0');

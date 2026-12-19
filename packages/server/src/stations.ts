@@ -35,6 +35,7 @@ function hydrate(row: StationRow): Station | null {
       inputs: [],
       streams: [],
       silence: DEFAULT_SILENCE,
+      maxListeners: 0,
       hls: DEFAULT_HLS,
       icecastFallback: true,
       fallback: null,

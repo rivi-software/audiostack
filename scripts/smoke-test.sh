@@ -3,7 +3,8 @@
 #
 # It needs a fresh installation (no account yet): it creates a temporary admin
 # account and a temporary station, plays the emergency file to itself over
-# Icecast and HLS, optionally sends SRT, and removes the station again.
+# Icecast and HLS, fills the station up to a listener limit, optionally sends
+# SRT, and removes the station again.
 # The temporary account stays; reset the database afterwards (see the end of
 # the output) or keep the account and change its password.
 #
@@ -30,7 +31,7 @@ while [ $# -gt 0 ]; do
     --insecure) INSECURE=1; shift ;;
     --ipv6) IPV6=1; shift ;;
     --srt-sender) SRT_SENDER=$2; shift 2 ;;
-    -h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -187,6 +188,31 @@ if wait_for "the listener shows up in the dashboard" 40 seen; then
   esac
 fi
 { kill "$LISTENER"; wait "$LISTENER"; } 2>/dev/null
+
+echo; echo "Listener limit"
+# Give the station room for one listener, take that place, and try to be the second.
+api GET "/stations/$SID" >/dev/null
+python3 - "$WORK/body" "$WORK/limit1" "$WORK/limit0" <<'PY'
+import json, sys
+station = json.load(open(sys.argv[1]))
+for key in ("fallback", "metadataToken", "createdAt", "updatedAt"):
+    station.pop(key, None)
+for path, limit in ((sys.argv[2], 1), (sys.argv[3], 0)):
+    station["maxListeners"] = limit
+    with open(path, "w") as out:
+        json.dump(station, out)
+PY
+status=$(api PUT "/stations/$SID" "@$WORK/limit1")
+check "a limit of one listener is saved" "$status" 200
+"${CURL[@]}" --max-time 60 -A 'AudioStack-smoke-test/1.0' -o /dev/null "$STREAM$MOUNT" 2>/dev/null &
+LISTENER=$!
+# Icecast takes a few seconds to load the new configuration. Until then it lets everyone in.
+second_refused() { [ "$("${CURL[@]}" --max-time 3 -A 'AudioStack-smoke-test-2/1.0' -o /dev/null -w '%{http_code}' "$STREAM$MOUNT" 2>/dev/null)" = "403" ]; }
+wait_for "the full station turns a second Icecast listener away (403)" 40 second_refused
+check "and an HLS player (503)" "$("${CURL[@]}" -o /dev/null -w '%{http_code}' "$STREAM/hls/$SLUG/master.m3u8")" 503
+{ kill "$LISTENER"; wait "$LISTENER"; } 2>/dev/null
+status=$(api PUT "/stations/$SID" "@$WORK/limit0")
+check "the limit is removed again" "$status" 200
 
 # With --resolve-ip the host names need not exist in DNS; send SRT to the address itself.
 [ -n "$RESOLVE_IP" ] && SRT_HOST=$RESOLVE_IP

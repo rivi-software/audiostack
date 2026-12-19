@@ -48,9 +48,16 @@ function StationCard({ station }: { station: Station }) {
               /{station.slug} · {plural(station.streams.filter((s) => s.enabled).length, 'stream')}
             </p>
           </div>
-          <span className="inline-flex shrink-0 items-center gap-1 text-sm text-ink-2" title="Listeners right now">
+          <span className="inline-flex shrink-0 items-center gap-1 text-sm text-ink-2" title={station.maxListeners > 0 ? 'Listeners right now, and the most this station takes' : 'Listeners right now'}>
             <IconListeners aria-hidden className="size-4 text-ink-3" />
             <span className="nums font-semibold text-ink">{formatCount(listeners)}</span>
+            {station.maxListeners > 0 ? (
+              <span className="nums">
+                <span aria-hidden>/ </span>
+                <span className="sr-only">of </span>
+                {formatCount(station.maxListeners)}
+              </span>
+            ) : null}
             <span className="sr-only">listeners</span>
           </span>
         </div>

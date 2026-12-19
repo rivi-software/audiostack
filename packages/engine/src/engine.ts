@@ -331,6 +331,21 @@ export class Engine {
     return this.desired.stations.find((s) => s.slug === slug && s.enabled);
   }
 
+  /** The station that sends to an Icecast mount. */
+  stationByMount(mount: string): Station | undefined {
+    return this.desired.stations.find((s) => s.enabled && s.streams.some((x) => x.output === 'icecast' && x.mount === mount));
+  }
+
+  /** How to reach Icecast, as the controller last described it. */
+  get icecast(): EngineState['icecast'] {
+    return this.desired.icecast;
+  }
+
+  /** What Icecast presents when it asks whether a station has room for a listener. */
+  get listenerCheck(): EngineState['listenerCheck'] {
+    return this.desired.listenerCheck;
+  }
+
   process(id: string): StationProcess | undefined {
     return this.procs.get(id);
   }

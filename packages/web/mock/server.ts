@@ -96,6 +96,7 @@ function seed(): void {
 
   const jazz = makeStation('Jazz FM', 'jazz', 9002, 12);
   jazz.genre = 'Jazz';
+  jazz.maxListeners = 250;
   jazz.fallback = { name: 'jazz-emergency-loop.flac', size: 121_660_112, durationSec: 2710, uploadedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(), version: 'e5f6a7b8' };
 
   stations.push(noord, jazz);
@@ -235,12 +236,27 @@ function streamWeight(station: Station, streamId: string): number {
   return (byCodec[stream.codec] ?? 0.2) * (stream.output === 'hls' ? 0.6 : 1);
 }
 
-function listenersAt(station: Station, streamId: string, at: number, bucketMs: number): number {
+/** How many people want to hear a stream, whether or not the station has room for them. */
+function demandAt(station: Station, streamId: string, at: number, bucketMs: number): number {
   const stream = station.streams.find((s) => s.id === streamId);
   if (!stream || !stream.enabled || !station.enabled || at < Date.parse(station.createdAt)) return 0;
   const size = 60 + noise(station.id, 7) * 240;
   const wobble = 0.85 + noise(streamId, Math.floor(at / bucketMs)) * 0.3;
   return Math.round(size * dayCurve(at) * streamWeight(station, streamId) * wobble);
+}
+
+function listenersAt(station: Station, streamId: string, at: number, bucketMs: number): number {
+  const own = demandAt(station, streamId, at, bucketMs);
+  if (station.maxListeners <= 0 || own === 0) return own;
+  // A station with a listener limit turns away whoever does not fit.
+  const demand = station.streams.map((s) => ({ id: s.id, wanted: demandAt(station, s.id, at, bucketMs) }));
+  const total = demand.reduce((sum, d) => sum + d.wanted, 0);
+  if (total <= station.maxListeners) return own;
+  const share = (wanted: number) => Math.floor((wanted * station.maxListeners) / total);
+  // Rounding leaves a few places over. The busiest stream gets them, so the station is exactly full.
+  const spare = station.maxListeners - demand.reduce((sum, d) => sum + share(d.wanted), 0);
+  const busiest = demand.reduce((a, b) => (b.wanted > a.wanted ? b : a)).id;
+  return share(own) + (streamId === busiest ? spare : 0);
 }
 
 const AGENTS: [string, string][] = [

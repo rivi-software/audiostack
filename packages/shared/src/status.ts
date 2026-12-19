@@ -88,13 +88,34 @@ export interface StationRuntime {
   /** Hash of the script the latest configuration produces. */
   desiredHash: string | null;
   live: LiveStatus | null;
+  /**
+   * Listeners turned away because the station had reached its listener limit,
+   * counted since the engine started. Missing from engines older than the limit.
+   */
+  refusedListeners?: number;
 }
 
 /** Desired state the controller pushes to the engine. */
 export interface EngineState {
   /** Increases with every change; lets both sides detect stale pushes. */
   revision: number;
-  icecast: { host: string; port: number; sourcePassword: string };
+  icecast: {
+    host: string;
+    port: number;
+    sourcePassword: string;
+    /**
+     * Lets the engine read listener counts from Icecast, which it needs to
+     * hold stations to their listener limit. Missing from a state that an
+     * older controller saved; limits then only count HLS listeners.
+     */
+    adminUser?: string;
+    adminPassword?: string;
+  };
+  /**
+   * What Icecast presents when it asks the engine whether a station has room
+   * for one more listener (see LISTENER_CHECK_PATH).
+   */
+  listenerCheck?: { username: string; password: string };
   stations: Station[];
 }
 

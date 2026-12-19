@@ -1,8 +1,8 @@
 import { mkdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
-import { generateIcecastConfig, ICECAST_PATHS, type ApplyResult, type EngineState, type Station } from '@audiostack/shared';
+import { generateIcecastConfig, ICECAST_PATHS, LISTENER_CHECK_PATH, type ApplyResult, type EngineState, type Station } from '@audiostack/shared';
 import { config } from './config.ts';
-import { kvGet, kvSet } from './db.ts';
+import { kvGet, kvSet, kvSecret } from './db.ts';
 import { engine } from './engineClient.ts';
 import { recordEvent } from './events.ts';
 import { listStations } from './stations.ts';
@@ -18,6 +18,17 @@ export function currentRevision(): number {
   return revision;
 }
 
+const ICECAST_ADMIN_USER = 'admin';
+
+/**
+ * The account Icecast uses when it asks the engine whether a station with a
+ * listener limit has room. Both get it from here: Icecast in icecast.xml, the
+ * engine with its state.
+ */
+function listenerCheckAccount(): { username: string; password: string } {
+  return { username: 'icecast', password: kvSecret('listener_check_password') };
+}
+
 /**
  * Write icecast.xml if its content changed. The Icecast container notices the
  * new file and reloads itself.
@@ -30,10 +41,12 @@ export async function writeIcecastConfig(stations: Station[] = listStations()): 
       port: 8000,
       sourcePassword: config.icecast.sourcePassword,
       relayPassword: config.icecast.relayPassword,
-      adminUser: 'admin',
+      adminUser: ICECAST_ADMIN_USER,
       adminPassword: config.icecast.adminPassword,
       maxClients: config.icecast.maxClients,
       trustedProxies: config.icecast.trustedProxies,
+      // Icecast reaches the engine at the same address as this controller does.
+      listenerCheck: { url: `${config.engine.url}${LISTENER_CHECK_PATH}`, ...listenerCheckAccount() },
       paths: ICECAST_PATHS,
     },
     readyCopies,
@@ -80,7 +93,14 @@ async function doApply(): Promise<ApplyResult | null> {
   kvSet('revision', String(revision));
   const state: EngineState = {
     revision,
-    icecast: { host: config.icecast.host, port: config.icecast.port, sourcePassword: config.icecast.sourcePassword },
+    icecast: {
+      host: config.icecast.host,
+      port: config.icecast.port,
+      sourcePassword: config.icecast.sourcePassword,
+      adminUser: ICECAST_ADMIN_USER,
+      adminPassword: config.icecast.adminPassword,
+    },
+    listenerCheck: listenerCheckAccount(),
     stations,
   };
 

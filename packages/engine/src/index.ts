@@ -1,11 +1,17 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { EngineState } from '@audiostack/shared';
+import { LISTENER_CHECK_PATH, type EngineState } from '@audiostack/shared';
 import { config, VERSION } from './config.ts';
 import { Engine } from './engine.ts';
 import { HlsServer } from './hls.ts';
+import { answerListenerCheck, icecastCountsReader, ListenerLimits } from './limits.ts';
 
 const engine = new Engine();
-const hls = new HlsServer(engine);
+// The limits count HLS sessions, and the HLS server asks the limits: each needs the other.
+const limits: ListenerLimits = new ListenerLimits({
+  icecastCounts: icecastCountsReader(engine),
+  hlsSessions: (stationId): number => hls.sessionCount(stationId),
+});
+const hls: HlsServer = new HlsServer(engine, limits);
 
 function json(body: unknown, status = 200): Response {
   return Response.json(body, { status });
@@ -27,14 +33,15 @@ async function readJson<T>(req: Request): Promise<T | null> {
   }
 }
 
-/** Internal API. Only the controller talks to it, with the shared token. */
+/** Internal API. The controller talks to it with the shared token; Icecast only reaches the listener check. */
 async function handle(req: Request): Promise<Response> {
   const url = new URL(req.url);
   const path = url.pathname;
   if (path === '/health') return json({ ok: true, version: VERSION });
+  if (path === LISTENER_CHECK_PATH) return answerListenerCheck(req, engine, limits);
   if (!authorized(req)) return json({ error: 'Unauthorized' }, 401);
 
-  if (req.method === 'GET' && path === '/status') return json(engine.status());
+  if (req.method === 'GET' && path === '/status') return json(limits.annotate(engine.status()));
   if (req.method === 'GET' && path === '/hls/sessions') return json(hls.report());
 
   if (req.method === 'PUT' && path === '/state') {
