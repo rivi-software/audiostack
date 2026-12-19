@@ -19,6 +19,7 @@ RUN CFLAGS="-O2 -Wno-error=incompatible-pointer-types" \
  && make install DESTDIR=/out
 
 FROM debian:${DEBIAN_VERSION}-slim
+LABEL org.opencontainers.image.source=https://github.com/rivi-software/audiostack
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl tini media-types \

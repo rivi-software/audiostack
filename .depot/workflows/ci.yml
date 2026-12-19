@@ -1,15 +1,22 @@
 # Depot CI: the server packages and the whole stack in Docker. The four images
 # are built on Depot's builders with `depot bake` (shared layer cache), tested
-# together, and on main and on version tags pushed to the Depot registry.
+# together, and on main and on version tags published to two registries.
 #
 # AudioStack Link stays on GitHub Actions (.github/workflows/ci.yml): its
 # installer is tested on Windows, which Depot CI does not have.
 #
-# Images: kzms2z74wl.registry.depot.dev/audiostack/{proxy,icecast-kh,engine,server}
-#   sha-<commit>   every push to main or a tag, pushed before the smoke test
+# Images, {proxy,icecast-kh,engine,server} under:
+#   kzms2z74wl.registry.depot.dev/audiostack  private; the build pushes here
+#   ghcr.io/rivi-software/audiostack           public; tested images only
+# Tags:
+#   sha-<commit>   every push to main or a tag (in the Depot registry pushed
+#                  before the smoke test, on GHCR after it)
 #   main           the latest commit on main that passed the smoke test
 #   v1.2.0, latest a version tag that passed the smoke test (latest: not for
 #                  pre-releases such as v1.2.0-rc.1)
+#
+# GHCR needs the CI secret GHCR_TOKEN: a GitHub token with write:packages
+# (Depot CI's GITHUB_TOKEN cannot push to GitHub Packages).
 name: CI
 
 on:
@@ -31,6 +38,7 @@ env:
   REGISTRY: kzms2z74wl.registry.depot.dev
   # Image names in docker-compose.yml are ${AUDIOSTACK_REGISTRY}/<name>:${AUDIOSTACK_VERSION}.
   AUDIOSTACK_REGISTRY: kzms2z74wl.registry.depot.dev/audiostack
+  GHCR: ghcr.io/rivi-software/audiostack
 
 jobs:
   server:
@@ -106,8 +114,10 @@ jobs:
             --setup-code "$(sed -n 's/^SETUP_CODE=//p' .env)" \
             --resolve-ip "$address" --insecure \
             --srt-sender "$RUNNER_TEMP/studio.sh"
-      - name: Tag the tested images
+      - name: Publish the tested images
         if: env.PUBLISH
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
         run: |
           tags=()
           case "$GITHUB_REF" in
@@ -116,12 +126,21 @@ jobs:
               tags=("$GITHUB_REF_NAME")
               case "$GITHUB_REF_NAME" in *-*) ;; *) tags+=(latest) ;; esac ;;
           esac
+          targets=()
+          for tag in "${tags[@]}"; do targets+=("$AUDIOSTACK_REGISTRY:$tag"); done
+          if [ -n "${GHCR_TOKEN:-}" ]; then
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+            targets+=("$GHCR:$AUDIOSTACK_VERSION")
+            for tag in "${tags[@]}"; do targets+=("$GHCR:$tag"); done
+          else
+            echo "::warning::GHCR_TOKEN is not set: not publishing to $GHCR"
+          fi
           for image in proxy icecast-kh engine server; do
-            for tag in "${tags[@]}"; do
-              # Adds a tag in the registry, without pulling or pushing layers.
-              docker buildx imagetools create \
-                -t "$AUDIOSTACK_REGISTRY/$image:$tag" "$AUDIOSTACK_REGISTRY/$image:$AUDIOSTACK_VERSION"
-            done
+            flags=()
+            for target in "${targets[@]}"; do flags+=(-t "${target%:*}/$image:${target##*:}"); done
+            # Copies the manifest, and to GHCR the layers, registry to registry.
+            [ "${#flags[@]}" -gt 0 ] && docker buildx imagetools create "${flags[@]}" \
+              "$AUDIOSTACK_REGISTRY/$image:$AUDIOSTACK_VERSION"
           done
       - name: Show what the services logged
         if: failure()

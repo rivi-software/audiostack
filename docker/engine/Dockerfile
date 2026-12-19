@@ -16,6 +16,7 @@ COPY packages/engine packages/engine
 RUN bun build packages/engine/src/index.ts --compile --outfile /out/audiostack-engine
 
 FROM ghcr.io/savonet/liquidsoap:v${LIQUIDSOAP_VERSION}
+LABEL org.opencontainers.image.source=https://github.com/rivi-software/audiostack
 USER root
 COPY --from=build /out/audiostack-engine /usr/local/bin/audiostack-engine
 COPY packages/engine/liq /app/liq

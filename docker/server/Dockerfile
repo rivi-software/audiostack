@@ -18,6 +18,7 @@ RUN cd packages/web && bun run build
 RUN bun build packages/server/src/index.ts --compile --outfile /out/audiostack-server
 
 FROM debian:${DEBIAN_VERSION}-slim
+LABEL org.opencontainers.image.source=https://github.com/rivi-software/audiostack
 # ffmpeg checks and converts uploaded emergency files.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg ca-certificates \

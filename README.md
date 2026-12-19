@@ -146,15 +146,14 @@ sudo docker compose restart server      # restart the dashboard; audio keeps run
 sudo docker compose down                # stop everything: every station goes off air
 ```
 
-**Prebuilt images.** By default the server builds its own images, which takes a few minutes on a small machine. CI pushes every tested build of `main` and every release to a private Depot registry. A server with a pull token from that registry can use those images instead of building:
+**Prebuilt images.** By default the server builds its own images, which takes a few minutes on a small machine. CI publishes every tested build of `main` and every release to `ghcr.io/rivi-software/audiostack`, publicly. To use those instead of building, add two lines to `.env`:
 
 ```bash
-sudo docker login kzms2z74wl.registry.depot.dev -u x-token   # once; paste the pull token
-# in .env:
-#   AUDIOSTACK_REGISTRY=kzms2z74wl.registry.depot.dev/audiostack
-#   AUDIOSTACK_VERSION=v1.2.0        # or main, latest, sha-<commit>
-sudo git pull && sudo docker compose pull && sudo docker compose up -d
+AUDIOSTACK_REGISTRY=ghcr.io/rivi-software/audiostack
+AUDIOSTACK_VERSION=v1.2.0        # or main, latest, sha-<12 characters of the commit>
 ```
+
+Then update with `sudo git pull && sudo docker compose pull && sudo docker compose up -d`.
 
 **Back up** two volumes: `audiostack_server-data` (stations, users, listener history) and `audiostack_media` (emergency files). `audiostack_caddy-data` holds the certificates; it can be recreated, but keep it if you can.
 
@@ -202,7 +201,7 @@ CI runs on every pull request and on every push to `main`, in two places.
 | Job | What it does |
 | --- | --- |
 | Server packages | Type check, unit tests, dashboard build, and a generated station script checked by the Liquidsoap of the engine image. |
-| Whole stack in Docker | Builds the four images from `docker-compose.yml`, starts them with `docker compose`, and runs [scripts/smoke-test.sh](scripts/smoke-test.sh) against them, with an ffmpeg sending over SRT as the studio. On `main` and on version tags it also pushes the images to the Depot registry (see below). |
+| Whole stack in Docker | Builds the four images from `docker-compose.yml`, starts them with `docker compose`, and runs [scripts/smoke-test.sh](scripts/smoke-test.sh) against them, with an ffmpeg sending over SRT as the studio. On `main` and on version tags it also publishes the images (see below). |
 
 GitHub Actions runs [ci.yml](.github/workflows/ci.yml), for AudioStack Link. It stays on GitHub because its installer is tested on Windows, and Depot CI has no Windows machines:
 
@@ -215,18 +214,18 @@ Run the Depot CI workflow on your own changes before pushing them: `depot ci run
 
 ### Images
 
-The images go to `kzms2z74wl.registry.depot.dev/audiostack/{proxy,icecast-kh,engine,server}`, with these tags:
+The build pushes the images to the private Depot registry, `kzms2z74wl.registry.depot.dev/audiostack`. Once they pass the smoke test, they are copied to the public `ghcr.io/rivi-software/audiostack`. Both have `proxy`, `icecast-kh`, `engine` and `server`, with these tags:
 
 | Tag | Points to |
 | --- | --- |
-| `sha-<12 characters of the commit>` | Every push to `main` and every version tag, pushed before the smoke test runs. |
+| `sha-<12 characters of the commit>` | Every push to `main` and every version tag. In the Depot registry also before the smoke test has run. |
 | `main` | The latest commit on `main` that passed the smoke test. |
 | `v1.2.0` | A version tag that passed the smoke test. |
 | `latest` | The latest release that is not a pre-release. |
 
-Pull requests build and test the images but push nothing. A pull request from a fork gets no Depot token, so it builds with the Docker on the runner instead.
+Pull requests build and test the images but publish nothing. A pull request from a fork gets no Depot token, so it builds with the Docker on the runner instead. Publishing to GHCR uses the Depot CI secret `GHCR_TOKEN`, a GitHub token with `write:packages`: Depot CI's own `GITHUB_TOKEN` cannot push to GitHub Packages. Without the secret, the images only go to the Depot registry.
 
-Every run keeps the release files it built for 14 days, as the artifact `audiostack-link` on the page of that run. That is how you get an installer of a branch to try out.
+Both GitHub Actions workflows run on [Depot's runners](https://depot.dev/docs/github-actions/overview) (`depot-ubuntu-24.04`, `depot-windows-2025`) instead of GitHub's.
 
 ### Making a release
 
@@ -235,7 +234,7 @@ git tag v1.2.0
 git push origin v1.2.0
 ```
 
-The tag starts two things. Depot CI builds and tests the images of that commit and tags them `v1.2.0` (and `latest`) in the registry. [release.yml](.github/workflows/release.yml) on GitHub runs the AudioStack Link part of CI on that commit, with AudioStack Link built as version 1.2.0. When everything passed, it creates the GitHub release `v1.2.0` and attaches the files CI built and tested:
+The tag starts two things. Depot CI builds and tests the images of that commit and publishes them as `v1.2.0` (and `latest`). [release.yml](.github/workflows/release.yml) on GitHub runs the AudioStack Link part of CI on that commit, with AudioStack Link built as version 1.2.0. When everything passed, it creates the GitHub release `v1.2.0` and attaches the files CI built and tested:
 
 | File | For |
 | --- | --- |
