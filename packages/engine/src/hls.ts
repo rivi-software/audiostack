@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import type { HlsSessionsReport, RawListener } from '@audiostack/shared';
 import { config } from './config.ts';
 import type { Engine } from './engine.ts';
+import type { ListenerLimits } from './limits.ts';
 
 interface Session {
   id: string;
@@ -37,17 +38,28 @@ function randomSid(): string {
   return crypto.randomUUID().replace(/-/g, '').slice(0, 20);
 }
 
+/** The station has reached its listener limit. Players may try again later. */
+function stationFull(): Response {
+  return new Response('Station is full', { status: 503, headers: { ...CORS, 'Cache-Control': 'no-store', 'Retry-After': '30' } });
+}
+
 /**
  * Serves HLS playlists and segments, and counts who is listening.
  *
  * HLS has no connection to count, so a listener is a session: the master
  * playlist hands every player its own `sid`, which comes back on each
  * rendition playlist request and acts as a heartbeat.
+ *
+ * A station with a listener limit starts no new session once it is full.
+ * Sessions that exist go on.
  */
 export class HlsServer {
   private readonly sessions = new Map<string, Session>();
 
-  constructor(private readonly engine: Engine) {}
+  constructor(
+    private readonly engine: Engine,
+    private readonly limits: ListenerLimits,
+  ) {}
 
   start(): void {
     const server = Bun.serve({
@@ -65,7 +77,28 @@ export class HlsServer {
     }
   }
 
-  private async handle(req: Request, socketIp: string): Promise<Response> {
+  /** The session with this key, unless its listener has left. */
+  private live(key: string): Session | undefined {
+    const session = this.sessions.get(key);
+    if (session && session.lastSeen < Date.now() - SESSION_TTL_MS) {
+      this.sessions.delete(key);
+      return undefined;
+    }
+    return session;
+  }
+
+  /** Listeners of a station right now. */
+  sessionCount(stationId: string): number {
+    const cutoff = Date.now() - SESSION_TTL_MS;
+    let count = 0;
+    for (const session of this.sessions.values()) {
+      if (session.stationId === stationId && session.lastSeen >= cutoff) count += 1;
+    }
+    return count;
+  }
+
+  /** Answer one request. `socketIp` is the address it came from, unless a proxy names another. */
+  async handle(req: Request, socketIp: string): Promise<Response> {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: CORS });
 
@@ -100,6 +133,14 @@ export class HlsServer {
 
     if (file === 'master.m3u8') {
       const own = sid || randomSid();
+      // A full station says so here, before the player asks for a rendition.
+      if (station.maxListeners > 0 && !this.live(`${station.id}:${own}`)) {
+        await this.limits.refresh(station);
+        if (!this.limits.hasRoom(station)) {
+          this.limits.turnedAway(station);
+          return stationFull();
+        }
+      }
       const body = (await disk.text())
         .split('\n')
         .map((line) => (line.trim() !== '' && !line.startsWith('#') ? `${line.trim()}?sid=${own}` : line))
@@ -113,8 +154,17 @@ export class HlsServer {
     const ip = forwarded || socketIp;
     const userAgent = req.headers.get('user-agent') ?? '';
     const key = sid ? `${station.id}:${sid}` : `${station.id}:anon:${Bun.hash(`${ip}|${userAgent}`).toString(36)}`;
+    if (station.maxListeners > 0 && !this.live(key)) {
+      await this.limits.refresh(station);
+      // From here to the new session nothing is awaited, so two players
+      // cannot both take the last place.
+      if (!this.live(key) && !this.limits.hasRoom(station)) {
+        this.limits.turnedAway(station);
+        return stationFull();
+      }
+    }
     const now = Date.now();
-    const session = this.sessions.get(key);
+    const session = this.live(key);
     const streamId = file.replace(/^v_/, '').replace(/\.m3u8$/, '');
     if (session) {
       session.lastSeen = now;

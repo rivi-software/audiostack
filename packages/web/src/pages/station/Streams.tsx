@@ -4,6 +4,7 @@ import { StreamPlayer } from '../../components/Player.tsx';
 import { streamBase, useData } from '../../lib/data.tsx';
 import { formatCount } from '../../lib/format.ts';
 import { useStationListeners } from '../../lib/live.tsx';
+import { StatusBadge } from '../../ui/Badge.tsx';
 import { Button, IconButton } from '../../ui/Button.tsx';
 import { Field, NumberInput, Select, TextInput, Toggle } from '../../ui/Field.tsx';
 import { IconListeners, IconPlus, IconRadio, IconTrash } from '../../ui/icons.ts';
@@ -105,7 +106,7 @@ function StreamEditor({ stream, index }: { stream: Stream; index: number }) {
             <Field label="Mount" hint="The path listeners connect to, for example /station.mp3." error={errors[`${path}.mount`]}>
               <TextInput value={stream.mount} onChange={(mount) => set({ mount })} mono spellCheck={false} autoCapitalize="none" maxLength={64} />
             </Field>
-            <Field label="Listener limit" hint="0 means no limit." error={errors[`${path}.maxListeners`]}>
+            <Field label="Listener limit" hint="For this stream alone. 0 means no limit." error={errors[`${path}.maxListeners`]}>
               <NumberInput value={stream.maxListeners} onChange={(maxListeners) => set({ maxListeners: Math.max(0, Math.round(maxListeners)) })} min={0} step={1} />
             </Field>
           </div>
@@ -119,6 +120,52 @@ function StreamEditor({ stream, index }: { stream: Stream; index: number }) {
             </div>
           </div>
         ) : null}
+      </div>
+    </Card>
+  );
+}
+
+/** The limit on everyone who listens to the station, whichever stream they picked. */
+function StationLimit() {
+  const { station, draft, update, errors } = useDraft();
+  const listeners = useStationListeners(station.id).total;
+  const limit = draft.maxListeners;
+  const saved = station.maxListeners === limit;
+
+  return (
+    <Card>
+      <CardHeader
+        icon={<IconListeners />}
+        title="Listener limit"
+        description="The most listeners this station takes at the same time, counted over all its Icecast streams and HLS together."
+      />
+      <div className="grid items-start gap-x-6 gap-y-3 p-4 sm:grid-cols-[11rem_minmax(0,1fr)]">
+        <Field label="Most listeners" hint="0 means no limit." error={errors.maxListeners}>
+          <NumberInput value={limit} onChange={(maxListeners) => update((d) => ({ ...d, maxListeners: Math.max(0, Math.round(maxListeners)) }))} min={0} max={1_000_000} step={1} />
+        </Field>
+        <div className="space-y-1.5 text-[13px] text-ink-2 sm:pt-6">
+          {limit > 0 ? (
+            <>
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  <span className="nums font-semibold text-ink">{formatCount(listeners)}</span> of <span className="nums">{formatCount(limit)}</span> listening now
+                </span>
+                {saved && station.enabled && listeners >= limit ? (
+                  <StatusBadge tone="warning" size="sm">
+                    Full
+                  </StatusBadge>
+                ) : null}
+              </p>
+              <p>
+                {listeners > limit
+                  ? 'More people than that are listening now. They stay connected. Nobody new gets in until fewer than the limit are left.'
+                  : 'When the station is full, a new listener is turned away and can try again later. Nobody who is listening is disconnected.'}
+              </p>
+            </>
+          ) : (
+            <p>No limit: everyone who connects can listen.</p>
+          )}
+        </div>
       </div>
     </Card>
   );
@@ -169,6 +216,8 @@ export function StreamsTab() {
         </Alert>
       ) : null}
       {errors.streams ? <Alert tone="critical">{errors.streams}</Alert> : null}
+
+      <StationLimit />
 
       <section aria-labelledby="icecast-heading">
         <div className="mb-3 flex flex-wrap items-start justify-between gap-3">

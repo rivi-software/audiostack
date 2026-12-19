@@ -200,7 +200,19 @@ function StationEditor({ station, tab }: { station: Station; tab: StationTab }) 
           <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
           <span className="ml-auto inline-flex items-center gap-1.5 text-sm text-ink-2">
             <IconListeners aria-hidden className="size-4 text-ink-3" />
-            <span className="nums font-semibold text-ink">{formatCount(listeners.total)}</span> listening now
+            <span className="nums font-semibold text-ink">{formatCount(listeners.total)}</span>
+            {station.maxListeners > 0 ? (
+              <>
+                {' '}
+                of <span className="nums">{formatCount(station.maxListeners)}</span>
+              </>
+            ) : null}{' '}
+            listening now
+            {station.enabled && station.maxListeners > 0 && listeners.total >= station.maxListeners ? (
+              <StatusBadge tone="warning" size="sm">
+                Full
+              </StatusBadge>
+            ) : null}
           </span>
         </div>
         <Tabs tabs={tabs} value={tab} onChange={goTab} label="Station sections" />

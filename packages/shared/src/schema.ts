@@ -62,7 +62,7 @@ export const StreamSchema = z
     channels: z.number().int().min(1).max(2),
     /** Icecast mount, for example "/station.mp3". Empty for HLS renditions. */
     mount: z.string(),
-    /** Icecast listener cap for this mount. 0 means unlimited. */
+    /** Icecast listener cap for this mount alone, next to the station's own limit. 0 means unlimited. */
     maxListeners: z.number().int().min(0).max(1_000_000),
     enabled: z.boolean(),
   })
@@ -134,6 +134,12 @@ const StationBase = z.object({
   inputs: z.array(InputSchema).max(4),
   silence: SilenceSchema,
   streams: z.array(StreamSchema).max(16),
+  /**
+   * Most listeners the station accepts at the same time, over all its Icecast
+   * mounts and HLS together. 0 means unlimited. Listeners who are already
+   * connected stay when the limit is lowered.
+   */
+  maxListeners: z.number().int().min(0).max(1_000_000),
   hls: HlsSchema,
   /**
    * Keep Icecast listeners connected on a copy of the emergency file while the
@@ -231,6 +237,7 @@ export function newStationInput(name: string, slug: string, firstPort: number): 
       newStream({ output: 'hls', codec: 'aac', bitrate: 96 }, slug),
       newStream({ output: 'hls', codec: 'aac', bitrate: 192 }, slug),
     ],
+    maxListeners: 0,
     hls: { ...DEFAULT_HLS },
     icecastFallback: true,
   };

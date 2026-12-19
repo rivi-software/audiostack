@@ -5,6 +5,7 @@ A streaming stack for radio stations. Studios send audio over SRT; the server ke
 - Many stations, each with its own SRT inputs and any number of streams.
 - Automatic failover: when a studio goes silent or its connection drops, the next input takes over, and after that an emergency file.
 - Icecast streams in MP3, AAC-LC, HE-AAC v1/v2, Opus, Ogg Vorbis and FLAC. HLS in AAC, HE-AAC, MP3 and FLAC, as one adaptive playlist per station.
+- A listener limit per station, counted over Icecast and HLS together.
 - HTTPS everywhere, with certificates that renew by themselves.
 - A Windows program for the studio PC, [AudioStack Link](client/README.md), that sends a sound card to the server. It comes as one installer.
 
@@ -90,12 +91,13 @@ A new station starts with one SRT input, MP3 and AAC streams on Icecast, and thr
 - **Streams** are either an Icecast mount (`/station.mp3`) or an HLS rendition. All HLS renditions of a station share one playlist: `/hls/<station>/master.m3u8`.
 - **Emergency file**: upload any common audio format. The server converts it once. Replacing it never interrupts the broadcast.
 - **Silence detection**: threshold, how long silence may last, and how long audio must be back before an input returns.
+- **Listener limit**: the most listeners the station takes at the same time, over all its Icecast streams and HLS together. Set it on the Streams tab; 0 means no limit. A listener who finds the station full gets `403 Station is full` from Icecast, or `503` from HLS, and can try again later. Nobody who is listening is disconnected, not even when you lower the limit. An Icecast stream can also have a limit of its own.
 
 What a change costs:
 
 | Change | Effect |
 | --- | --- |
-| Silence settings, choosing a source by hand, replacing the emergency file | Applied live. Nothing is interrupted. |
+| Silence settings, listener limits, choosing a source by hand, replacing the emergency file | Applied live. Nothing is interrupted. |
 | Inputs, streams, station name | That station restarts, which takes a few seconds. Other stations are not touched. |
 
 During a restart, listeners on MP3 and AAC mounts stay connected: Icecast plays them a copy of the emergency file and moves them back when the station returns.
@@ -111,7 +113,7 @@ Turn PostHog on under **Settings → Analytics**. These events are sent:
 | `listener_session_started` | A listener has stayed longer than the noise threshold (5 s) | `station_slug`, `stream_name`, `protocol` (`icecast` or `hls`), `codec`, `bitrate_kbps`, `player`, `user_agent`, `$referrer` |
 | `listener_session_ended` | The listener left | The same, plus `duration_seconds` |
 | `listeners_snapshot` | Every 5 minutes, per stream and per station | `scope` (`stream` or `station`), `listeners` |
-| `station_event` | Failover, input lost or back, silence, restart | `type`, `level`, `message` |
+| `station_event` | Failover, input lost or back, silence, restart, station full | `type`, `level`, `message` |
 
 Listeners are anonymous. Their id is a salted hash of address and player, and no person profiles are created. The address itself is only sent when "send IP" is on, so that PostHog can add country and city.
 
@@ -221,6 +223,7 @@ Good to know:
 - **Windows client**: the streaming core is tested against this server. CI installs the program on Windows Server and streams a test tone there, as a program and as a service. That machine has no sound cards and nobody looking at it: the tray icon and real sound cards have not been tried yet.
 - **Restarts without disconnecting listeners** cover MP3 and AAC mounts. Listeners on Opus, Vorbis and FLAC mounts, and HLS players, are interrupted for the few seconds a station restart takes.
 - **Icecast configuration reloads** make Icecast refuse new connections for an instant. The proxy retries, so listeners who come through it do not notice. A player that connects straight to port 8000 at that moment has to retry.
+- **Listener limits** are kept by the engine: Icecast asks it before it lets a listener onto a station that has a limit. While the engine is restarting or being updated, Icecast lets every listener in, so a station can end up over its limit for a while. An HLS listener keeps their place until about 40 seconds after they stop listening. Anyone can use up a limit by opening enough connections. `ICECAST_MAX_CLIENTS` in `.env` is a separate limit, on all Icecast connections of the server together.
 - **Port 8000** is closed to the outside by default. If you open it (`ICECAST_BIND=0.0.0.0`), listeners who use it over IPv6 are logged with an internal address.
 - **Clock drift** between a studio and the server is corrected by resampling by up to 500 ppm. That code was adapted from zwfm-liquidsoap and has run here for minutes, not for days.
 

@@ -12,6 +12,12 @@ export interface IcecastConfigOptions {
   maxClients: number;
   /** Addresses (fnmatch patterns) of reverse proxies whose X-Forwarded-For header is trusted. */
   trustedProxies: string[];
+  /**
+   * Where Icecast asks whether a station with a listener limit has room for
+   * one more listener: the engine, at LISTENER_CHECK_PATH. Without it, station
+   * limits are not applied to Icecast mounts.
+   */
+  listenerCheck?: { url: string; username: string; password: string };
   /** Installation paths inside the Icecast container. */
   paths: { base: string; log: string; webroot: string; adminroot: string };
 }
@@ -53,6 +59,41 @@ export function wantedFallbackCopies(stations: Station[]): Map<string, { station
 /** Path below the Icecast webroot where emergency copies are stored. */
 export const ICECAST_FALLBACK_DIR = 'fallback';
 
+/** Path on the engine's internal API that Icecast calls before it lets a listener onto a mount. */
+export const LISTENER_CHECK_PATH = '/icecast/listener';
+/** Answer headers Icecast-KH understands: let the listener in, or turn them away with "403 Station is full". */
+export const LISTENER_CHECK_ALLOW: Record<string, string> = { 'icecast-auth-user': '1' };
+export const LISTENER_CHECK_REFUSE: Record<string, string> = { 'icecast-auth-message': '403 Station is full' };
+
+/**
+ * Icecast counts listeners per mount. A station's limit covers all its mounts
+ * and HLS together, so Icecast asks the engine before it lets a listener onto
+ * a mount of such a station.
+ *
+ * Only an explicit refusal keeps a listener out. When the engine does not
+ * answer (it is restarting, or being updated), listeners get in:
+ * "presume_innocent" asks for that. "rejected_mount" names the mount itself, so
+ * a listener Icecast would turn away for any other reason lands on the mount
+ * after all. That covers the seconds after a failed request, during which
+ * Icecast-KH kh23 does not ask at all and would answer 401 instead.
+ */
+function listenerCheckLines(mount: string, check: NonNullable<IcecastConfigOptions['listenerCheck']>): string[] {
+  const option = (name: string, value: string | number) => `            <option name="${name}" value="${xml(value)}"/>`;
+  return [
+    `        <authentication type="url">`,
+    option('listener_add', check.url),
+    option('username', check.username),
+    option('password', check.password),
+    // Seconds a listener waits for an engine that does not answer before
+    // being let in, and how long Icecast then lets everyone in without asking.
+    option('timeout', 2),
+    option('on_error_wait', 10),
+    option('presume_innocent', 'yes'),
+    option('rejected_mount', mount),
+    `        </authentication>`,
+  ];
+}
+
 /**
  * Render icecast.xml for Icecast-KH.
  * `readyFallbacks` lists the emergency copies that exist on disk; a mount only
@@ -69,6 +110,7 @@ export function generateIcecastConfig(stations: Station[], opts: IcecastConfigOp
       sources += 1;
       const lines = [`    <mount>`, `        <mount-name>${xml(stream.mount)}</mount-name>`, `        <charset>UTF8</charset>`];
       if (stream.maxListeners > 0) lines.push(`        <max-listeners>${stream.maxListeners}</max-listeners>`);
+      if (station.maxListeners > 0 && opts.listenerCheck) lines.push(...listenerCheckLines(stream.mount, opts.listenerCheck));
       const fallback = icecastFallbackFile(station, stream);
       if (fallback && readyFallbacks.has(fallback)) {
         // Icecast-KH needs the rate to pace a file like a live stream.
@@ -183,6 +225,37 @@ export function parseListClients(body: string): IcecastListener[] {
     });
   }
   return listeners;
+}
+
+/**
+ * Listener counts from the XML of /admin/stats, by name: a mount
+ * ("/station.mp3"), or "fallback-/fallback/<file>" for an emergency copy that
+ * is standing in for a mount whose source is away.
+ */
+export function parseStatsListeners(body: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const match of body.matchAll(/<source\s+mount="([^"]*)"\s*>([\s\S]*?)<\/source>/gi)) {
+    const listeners = Number(tag(match[2] ?? '', 'listeners'));
+    counts.set(decodeXml(match[1] ?? ''), Number.isFinite(listeners) && listeners > 0 ? Math.round(listeners) : 0);
+  }
+  return counts;
+}
+
+/**
+ * Icecast listeners of one station in such a listing: the ones on its mounts,
+ * and the ones hearing an emergency copy while the station restarts.
+ */
+export function stationIcecastListeners(station: Pick<Station, 'id' | 'streams'>, counts: ReadonlyMap<string, number>): number {
+  let total = 0;
+  for (const stream of station.streams) {
+    if (stream.output === 'icecast') total += counts.get(stream.mount) ?? 0;
+  }
+  // Emergency copies are named after the station (see icecastFallbackFile); ids contain no dash.
+  const copies = `fallback-/${ICECAST_FALLBACK_DIR}/${station.id}-`;
+  for (const [name, listeners] of counts) {
+    if (name.startsWith(copies)) total += listeners;
+  }
+  return total;
 }
 
 /** Where the Icecast-KH image keeps its files. */

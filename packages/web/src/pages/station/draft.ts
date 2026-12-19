@@ -15,6 +15,7 @@ export function toInput(station: Station): StationInput {
     inputs: station.inputs,
     silence: station.silence,
     streams: station.streams,
+    maxListeners: station.maxListeners,
     hls: station.hls,
     icecastFallback: station.icecastFallback,
   };
@@ -59,7 +60,7 @@ export type StationTab = 'live' | 'inputs' | 'streams' | 'emergency' | 'settings
 const TAB_PREFIXES: Record<StationTab, string[]> = {
   live: [],
   inputs: ['inputs'],
-  streams: ['streams', 'hls'],
+  streams: ['streams', 'hls', 'maxListeners'],
   emergency: ['silence', 'icecastFallback'],
   settings: ['name', 'slug', 'description', 'genre', 'website', 'enabled', 'id'],
   logs: [],
