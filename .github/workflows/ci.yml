@@ -1,6 +1,8 @@
-# Checks every change to AudioStack Link: the client and its Windows installer.
+# Checks every change to AudioStack Link: the client, its Windows installer
+# and its macOS app.
 # The server packages and the Docker images are checked on Depot CI, in
-# .depot/workflows/ci.yml: Depot CI has no Windows machines, this file does.
+# .depot/workflows/ci.yml: Depot CI has no Windows or Mac machines, this file
+# does.
 #
 # The release workflow runs this same file before it publishes anything, so a
 # release holds exactly the files that were built and tested here.
@@ -79,6 +81,42 @@ jobs:
           path: client/dist/release/
           if-no-files-found: error
           # Everything in there is compressed already.
+          compression-level: 0
+          retention-days: 14
+
+  client-macos:
+    name: AudioStack Link for macOS
+    # The menu bar icon needs cgo and the macOS SDK, so the app is built on a
+    # Mac. GitHub's Mac machines are free for a public repository.
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: client
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27"
+          cache-dependency-path: client/go.sum
+      - name: Vet, with the menu bar code
+        run: CGO_ENABLED=1 go vet ./...
+      - name: Unit tests
+        run: go test -race ./...
+      - name: Cache the ffmpeg that goes into the app
+        uses: actions/cache@v6
+        with:
+          path: client/.cache/ffmpeg-macos
+          key: macos-ffmpeg-${{ hashFiles('client/macos/ffmpeg.env') }}
+      - name: Build the app and its disk image
+        run: VERSION="$CLIENT_VERSION" macos/build.sh
+      - name: Stream and record with the built app
+        run: macos/smoke.sh "dist/macos/stage/AudioStack Link.app"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: audiostack-link-macos
+          path: client/dist/release-macos/
+          if-no-files-found: error
           compression-level: 0
           retention-days: 14
 

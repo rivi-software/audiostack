@@ -88,6 +88,8 @@ func newApp(opts options, mode appMode) (*app, error) {
 		})
 	}
 
+	keepAwake(eng, log)
+
 	a := &app{store: st, log: log, engine: eng, listener: listener, url: "http://" + listener.Addr().String() + "/", firstRun: !found}
 	srv := &web.Server{Store: st, Engine: eng, Log: log, Platform: mode.platform, Version: version}
 	go func() {
@@ -139,6 +141,8 @@ func (consolePlatform) Mode() string               { return "console" }
 func (consolePlatform) StartWithOSSupported() bool { return false }
 func (consolePlatform) StartWithOSEnabled() bool   { return false }
 func (consolePlatform) SetStartWithOS(bool) error  { return errors.New("not available in this mode") }
+func (consolePlatform) CanOpen() bool              { return hasDesktop() }
+func (consolePlatform) Open(path string) error     { return openPath(path) }
 
 func isAddrInUse(err error) bool {
 	var opErr *net.OpError

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -25,6 +26,26 @@ const (
 
 // DeviceTestTone is the built-in 1 kHz line-check source.
 const DeviceTestTone = "test-tone"
+
+// Channel modes of the input processing.
+const (
+	ChannelsStereo = "stereo" // as it comes
+	ChannelsLeft   = "left"   // the left input on both sides
+	ChannelsRight  = "right"  // the right input on both sides
+	ChannelsMono   = "mono"   // left and right summed, on both sides
+)
+
+// Formats of the safety recording.
+const (
+	RecordFLAC = "flac"
+	RecordOpus = "opus"
+)
+
+// Limits of the input gain, in dB.
+const (
+	MinGainDb = -24
+	MaxGainDb = 24
+)
 
 // DefaultListenAddr is where the local settings page is served.
 const DefaultListenAddr = "127.0.0.1:8765"
@@ -73,6 +94,21 @@ type Config struct {
 	Codec       string `json:"codec"`
 	BitrateKbps int    `json:"bitrateKbps"`
 
+	// Input processing. Applied by this program to the captured audio, so
+	// the stream, the recording and the meters all get the result. A change
+	// takes effect at once, without reconnecting.
+	InputGainDb float64 `json:"inputGainDb"`
+	Channels    string  `json:"channels"` // stereo, left, right or mono
+	Limiter     bool    `json:"limiter"`  // keep peaks under -1 dBFS
+
+	// Safety recording: a copy of the input in files on this computer. It
+	// keeps going while the connection to the server is down.
+	RecordEnabled        bool   `json:"recordEnabled"`
+	RecordDir            string `json:"recordDir"`    // empty: DefaultRecordDir()
+	RecordFormat         string `json:"recordFormat"` // flac or opus
+	RecordSegmentMinutes int    `json:"recordSegmentMinutes"`
+	RecordKeepDays       int    `json:"recordKeepDays"` // 0: keep everything
+
 	// Behaviour.
 	AutoStart          bool    `json:"autoStart"` // start streaming when the program starts
 	SilenceThresholdDb float64 `json:"silenceThresholdDb"`
@@ -90,6 +126,11 @@ func Default() Config {
 		SilenceThresholdDb: -50,
 		SilenceSeconds:     10,
 		ListenAddr:         DefaultListenAddr,
+
+		Channels:             ChannelsStereo,
+		RecordFormat:         RecordFLAC,
+		RecordSegmentMinutes: 60,
+		RecordKeepDays:       14,
 	}
 }
 
@@ -125,6 +166,50 @@ func (c *Config) Normalize() {
 	if !IsLoopbackAddr(c.ListenAddr) {
 		c.ListenAddr = DefaultListenAddr
 	}
+
+	// Gain in steps of half a dB, within limits. NaN fails every comparison,
+	// so it is caught first.
+	if c.InputGainDb != c.InputGainDb {
+		c.InputGainDb = 0
+	}
+	c.InputGainDb = math.Round(math.Max(MinGainDb, math.Min(MaxGainDb, c.InputGainDb))*2) / 2
+	switch c.Channels {
+	case ChannelsStereo, ChannelsLeft, ChannelsRight, ChannelsMono:
+	default:
+		c.Channels = ChannelsStereo
+	}
+
+	c.RecordDir = strings.TrimSpace(c.RecordDir)
+	switch c.RecordFormat {
+	case RecordFLAC, RecordOpus:
+	default:
+		c.RecordFormat = RecordFLAC
+	}
+	if c.RecordSegmentMinutes < 1 || c.RecordSegmentMinutes > 1440 {
+		c.RecordSegmentMinutes = 60
+	}
+	if c.RecordKeepDays < 0 {
+		c.RecordKeepDays = 0
+	}
+	if c.RecordKeepDays > 3650 {
+		c.RecordKeepDays = 3650
+	}
+}
+
+// RecordingDir is where the recordings go: the chosen folder, or the default.
+func (c Config) RecordingDir() string {
+	if c.RecordDir != "" {
+		return c.RecordDir
+	}
+	return DefaultRecordDir()
+}
+
+// ValidateRecording checks the recording settings.
+func (c Config) ValidateRecording() error {
+	if c.RecordDir != "" && !filepath.IsAbs(c.RecordDir) {
+		return fmt.Errorf("the recording folder %q must be a full path", c.RecordDir)
+	}
+	return nil
 }
 
 // ValidateConnection checks the server settings.
@@ -161,7 +246,7 @@ func (c Config) Validate() error {
 	if _, ok := CodecByID(c.Codec); !ok {
 		return fmt.Errorf("unknown codec %q", c.Codec)
 	}
-	return nil
+	return c.ValidateRecording()
 }
 
 // Target is "host:port" for display.

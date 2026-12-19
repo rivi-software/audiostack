@@ -68,6 +68,7 @@ var (
 	dshowDevice = regexp.MustCompile(`^\s*"(.+)"(?:\s+\(([^)]*)\))?\s*$`)
 	dshowAlt    = regexp.MustCompile(`^\s*Alternative name\s+"(.+)"\s*$`)
 	avfDevice   = regexp.MustCompile(`^\s*\[(\d+)\]\s+(.+?)\s*$`)
+	avfUID      = regexp.MustCompile(`^(.*?)\s+\[uid:(.+)\]$`)
 	pulseSource = regexp.MustCompile(`^[* ]\s*(\S+)\s+\[(.*?)\](?:\s+\(.*\))?\s*$`)
 )
 
@@ -145,6 +146,11 @@ func isTypeList(s string) bool {
 }
 
 // ParseAVFoundation reads `ffmpeg -f avfoundation -list_devices true -i ""`.
+//
+// ffmpeg 8 and later put the unique id of the device behind its name:
+// "USB Audio CODEC  [uid:AppleUSBAudioEngine:...]". That id is used when it is
+// there: it stays the same when two devices have the same name. Older ffmpeg
+// only gives the name.
 func ParseAVFoundation(output string) []Device {
 	var out []Device
 	inAudio := false
@@ -168,7 +174,11 @@ func ParseAVFoundation(output string) []Device {
 			continue
 		}
 		if m := avfDevice.FindStringSubmatch(line); m != nil {
-			out = append(out, Device{ID: "avfoundation:" + m[2], Name: m[2], Kind: "avfoundation"})
+			name, id := m[2], m[2]
+			if u := avfUID.FindStringSubmatch(m[2]); u != nil {
+				name, id = u[1], "uid:"+u[2]
+			}
+			out = append(out, Device{ID: "avfoundation:" + id, Name: name, Kind: "avfoundation"})
 		}
 	}
 	return out
@@ -234,6 +244,10 @@ func InputArgs(id string) (args []string, ok bool) {
 		// and the level meters lively.
 		return []string{"-f", "dshow", "-audio_buffer_size", "50", "-i", "audio=" + rest}, true
 	case "avfoundation":
+		if strings.HasPrefix(rest, "uid:") {
+			// "none:" is no video; the audio device is chosen by its id.
+			return []string{"-f", "avfoundation", "-audio_device_id", rest, "-i", "none:"}, true
+		}
 		return []string{"-f", "avfoundation", "-i", ":" + rest}, true
 	case "pulse":
 		return []string{"-f", "pulse", "-i", rest}, true

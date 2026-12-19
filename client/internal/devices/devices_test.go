@@ -93,6 +93,27 @@ func TestParseAVFoundation(t *testing.T) {
 	}
 }
 
+// ffmpeg 8 and later add the unique id; that becomes the id, the name stays
+// readable.
+func TestParseAVFoundationWithUID(t *testing.T) {
+	got := ParseAVFoundation(read(t, "avfoundation-uid.txt"))
+	if len(got) != 5 {
+		t.Fatalf("got %d devices: %#v", len(got), got)
+	}
+	usb := got[3]
+	want := Device{ID: "avfoundation:uid:AppleUSBAudioEngine:Burr-Brown from TI:USB Audio CODEC:8340000:2", Name: "USB Audio CODEC", Kind: "avfoundation"}
+	if usb != want {
+		t.Errorf("got %#v\nwant %#v", usb, want)
+	}
+	if got[4].Name != "Pro Tools Aggregate I/O" || got[4].ID != "avfoundation:uid:com.Avid.ProToolsAnalogIOAggregateDevice" {
+		t.Errorf("got %#v", got[4])
+	}
+	// A device saved by name with an older ffmpeg is found again by name.
+	if d, ok := Resolve(got, "avfoundation:USB Audio CODEC", "USB Audio CODEC"); !ok || d.ID != want.ID {
+		t.Errorf("Resolve by name: %#v %v", d, ok)
+	}
+}
+
 func TestParsePulse(t *testing.T) {
 	out := "Auto-detected sources for pulse:\n" +
 		"* alsa_input.usb-Focusrite.analog-stereo [Scarlett 2i2 Analog Stereo] (audio)\n" +
@@ -133,6 +154,7 @@ func TestInputArgs(t *testing.T) {
 		{altMic, []string{"-f", "dshow", "-audio_buffer_size", "50", "-i", `audio=@device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\wave_{6C7C9A0E-4B9C-4B36-A7B3-6A0A9D5B7B0E}`}},
 		{"dshow:Line (2- USB Audio CODEC )", []string{"-f", "dshow", "-audio_buffer_size", "50", "-i", "audio=Line (2- USB Audio CODEC )"}},
 		{"avfoundation:BlackHole 2ch", []string{"-f", "avfoundation", "-i", ":BlackHole 2ch"}},
+		{"avfoundation:uid:BlackHole2ch_UID", []string{"-f", "avfoundation", "-audio_device_id", "uid:BlackHole2ch_UID", "-i", "none:"}},
 		{"pulse:alsa_input.x", []string{"-f", "pulse", "-i", "alsa_input.x"}},
 		{"alsa:hw:1,0", []string{"-f", "alsa", "-i", "hw:1,0"}},
 	}

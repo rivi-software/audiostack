@@ -1,6 +1,7 @@
 package ffmpeg
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,22 +36,25 @@ func after(t *testing.T, args []string, flag string, nth int) string {
 	return ""
 }
 
-func TestBuildArgsOpus(t *testing.T) {
-	args, err := BuildArgs(cfg())
+func TestSendArgsOpus(t *testing.T) {
+	args, err := SendArgs(cfg())
 	if err != nil {
 		t.Fatal(err)
 	}
 	line := strings.Join(args, " ")
 
-	// Two outputs: the SRT stream first, the level-meter PCM last.
-	if args[len(args)-1] != "pipe:1" {
-		t.Errorf("the last argument must be the meter output, got %q", args[len(args)-1])
+	// Raw PCM in on stdin, MPEG-TS over SRT out.
+	if !strings.Contains(line, "-f s16le -ar 48000 -ch_layout stereo -i pipe:0") {
+		t.Errorf("input must be the PCM on stdin: %s", line)
+	}
+	if args[len(args)-1] != "srt://stream.example.com:9000" {
+		t.Errorf("the last argument must be the plain srt:// target, got %q", args[len(args)-1])
+	}
+	if got := after(t, args, "-progress", 0); got != "pipe:2" {
+		t.Errorf("progress must go to stderr, got %q", got)
 	}
 	if got := after(t, args, "-f", 1); got != "mpegts" {
 		t.Errorf("stream container: %q", got)
-	}
-	if got := after(t, args, "-f", 2); got != "s16le" {
-		t.Errorf("meter format: %q", got)
 	}
 	if got := after(t, args, "-c:a", 0); got != "libopus" {
 		t.Errorf("codec: %q", got)
@@ -59,7 +63,7 @@ func TestBuildArgsOpus(t *testing.T) {
 		t.Errorf("bitrate: %q", got)
 	}
 	// The contract with the server: 48 kHz stereo.
-	if after(t, args, "-ar", 0) != "48000" || after(t, args, "-ac", 0) != "2" {
+	if after(t, args, "-ar", 1) != "48000" || after(t, args, "-ac", 0) != "2" {
 		t.Errorf("stream must be 48 kHz stereo: %s", line)
 	}
 	if got := after(t, args, "-mode", 0); got != "caller" {
@@ -73,21 +77,93 @@ func TestBuildArgsOpus(t *testing.T) {
 	if got := after(t, args, "-passphrase", 0); got != "p&ss+w=rd 123%" {
 		t.Errorf("passphrase: %q", got)
 	}
-	if !contains(args, "srt://stream.example.com:9000") {
-		t.Errorf("no plain srt:// target in %s", line)
-	}
 	if strings.Contains(line, "?") {
 		t.Errorf("no URL parameters expected: %s", line)
 	}
 	if contains(args, "-srt_streamid") {
 		t.Error("an empty stream id must not be sent")
 	}
-	if strings.Count(line, "-map 0:a:0") != 2 {
-		t.Errorf("both outputs must take the first audio stream: %s", line)
+	if contains(args, "-nostdin") {
+		t.Error("the sender reads its audio from stdin")
 	}
 }
 
-func TestBuildArgsCodecs(t *testing.T) {
+func TestCaptureArgs(t *testing.T) {
+	args, err := CaptureArgs(cfg())
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(args, " ")
+	if !strings.HasSuffix(line, "-map 0:a:0 -vn -sn -dn -c:a pcm_s16le -ar 48000 -ac 2 -f s16le pipe:1") {
+		t.Errorf("capture must write 48 kHz stereo PCM to stdout: %s", line)
+	}
+	if !contains(args, "-nostdin") {
+		t.Error("the capture must not read stdin")
+	}
+	if got := after(t, args, "-f", 0); got != "lavfi" {
+		t.Errorf("the test tone is a lavfi source, got %q", got)
+	}
+	if strings.Contains(line, "srt") || strings.Contains(line, "passphrase") {
+		t.Errorf("the capture has nothing to do with the server: %s", line)
+	}
+}
+
+func TestRecordArgs(t *testing.T) {
+	c := cfg()
+	c.RecordSegmentMinutes = 30
+	args := RecordArgs(c, "/data/100% loud")
+	line := strings.Join(args, " ")
+	if !strings.Contains(line, "-i pipe:0") || !strings.Contains(line, "-c:a flac") {
+		t.Errorf("FLAC from stdin expected: %s", line)
+	}
+	if after(t, args, "-f", 1) != "segment" || after(t, args, "-segment_format", 0) != "flac" {
+		t.Errorf("segment muxer with flac expected: %s", line)
+	}
+	if got := after(t, args, "-segment_time", 0); got != "1800" {
+		t.Errorf("segment time %q, want 1800", got)
+	}
+	want := filepath.Join("/data/100%% loud", "AudioStack Link %Y-%m-%d %H-%M-%S.flac")
+	if got := args[len(args)-1]; got != want {
+		t.Errorf("file pattern %q, want %q (a %% in the folder must be doubled)", got, want)
+	}
+	if strings.Contains(line, "passphrase") {
+		t.Error("the recorder has nothing to do with the server")
+	}
+
+	c.RecordFormat = config.RecordOpus
+	args = RecordArgs(c, "/rec")
+	if after(t, args, "-c:a", 0) != "libopus" || after(t, args, "-segment_format", 0) != "ogg" ||
+		!strings.HasSuffix(args[len(args)-1], ".opus") {
+		t.Errorf("opus recording: %q", args)
+	}
+}
+
+func TestParseProgress(t *testing.T) {
+	for line, want := range map[string][2]string{
+		"total_size=123456":     {"total_size", "123456"},
+		"progress=continue":     {"progress", "continue"},
+		"bitrate= 196.2kbits/s": {"bitrate", "196.2kbits/s"},
+		"stream_0_0_q=-0.0":     {"stream_0_0_q", "-0.0"},
+		"out_time=00:00:01.5":   {"out_time", "00:00:01.5"},
+	} {
+		k, v, ok := ParseProgress(line)
+		if !ok || k != want[0] || v != want[1] {
+			t.Errorf("%q: got %q=%q ok=%v", line, k, v, ok)
+		}
+	}
+	for _, line := range []string{
+		"[srt @ 0x1] [error] Connection to srt://x failed",
+		"[info] Output #0, mpegts, to 'srt://x':",
+		"  encoder         : Lavf61.7.100",
+		"something=else",
+	} {
+		if _, _, ok := ParseProgress(line); ok {
+			t.Errorf("%q taken for a progress line", line)
+		}
+	}
+}
+
+func TestSendArgsCodecs(t *testing.T) {
 	cases := []struct {
 		codec   string
 		kbps    int
@@ -103,7 +179,7 @@ func TestBuildArgsCodecs(t *testing.T) {
 	for _, tc := range cases {
 		c := cfg()
 		c.Codec, c.BitrateKbps = tc.codec, tc.kbps
-		args, err := BuildArgs(c)
+		args, err := SendArgs(c)
 		if err != nil {
 			t.Errorf("%s: %v", tc.codec, err)
 			continue
@@ -112,7 +188,6 @@ func TestBuildArgsCodecs(t *testing.T) {
 		if got := after(t, args, "-c:a", 0); got != tc.encoder {
 			t.Errorf("%s: encoder %q", tc.codec, got)
 		}
-		// Only the meter's -c:a follows; a bitrate belongs to the stream only.
 		hasRate := contains(args, "-b:a")
 		if (tc.rate != "") != hasRate {
 			t.Errorf("%s: -b:a present=%v", tc.codec, hasRate)
@@ -129,21 +204,25 @@ func TestBuildArgsCodecs(t *testing.T) {
 	}
 }
 
-func TestBuildArgsDeviceStreamIDAndIPv6(t *testing.T) {
+func TestSendArgsStreamIDAndIPv6(t *testing.T) {
 	c := cfg()
 	c.Device = `dshow:@device_cm_{33D9A762}\wave_{6C7C9A0E}`
 	c.StreamID = "studio-a"
 	c.Host = "2001:db8::1"
 	c.LatencyMs = 1200
-	args, err := BuildArgs(c)
+	capture, err := CaptureArgs(c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := after(t, args, "-i", 0); got != `audio=@device_cm_{33D9A762}\wave_{6C7C9A0E}` {
+	if got := after(t, capture, "-i", 0); got != `audio=@device_cm_{33D9A762}\wave_{6C7C9A0E}` {
 		t.Errorf("input: %q", got)
 	}
-	if got := after(t, args, "-f", 0); got != "dshow" {
+	if got := after(t, capture, "-f", 0); got != "dshow" {
 		t.Errorf("input format: %q", got)
+	}
+	args, err := SendArgs(c)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if got := after(t, args, "-srt_streamid", 0); got != "studio-a" {
 		t.Errorf("stream id: %q", got)
@@ -161,21 +240,21 @@ func TestBuildArgsDeviceStreamIDAndIPv6(t *testing.T) {
 	}
 }
 
-func TestBuildArgsRejects(t *testing.T) {
+func TestArgsReject(t *testing.T) {
 	c := cfg()
 	c.Device = "wasapi:something"
-	if _, err := BuildArgs(c); err == nil {
+	if _, err := CaptureArgs(c); err == nil {
 		t.Error("unknown device kind accepted")
 	}
 	c = cfg()
 	c.Codec = "flac"
-	if _, err := BuildArgs(c); err == nil {
+	if _, err := SendArgs(c); err == nil {
 		t.Error("unknown codec accepted")
 	}
 }
 
 func TestRedact(t *testing.T) {
-	args, _ := BuildArgs(cfg())
+	args, _ := SendArgs(cfg())
 	safe := strings.Join(RedactArgs(args), " ")
 	if strings.Contains(safe, "p&ss") {
 		t.Errorf("passphrase leaked: %s", safe)

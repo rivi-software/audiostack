@@ -22,6 +22,8 @@ type fakePlatform struct{ startWithOS bool }
 func (p *fakePlatform) Mode() string               { return "console" }
 func (p *fakePlatform) StartWithOSSupported() bool { return true }
 func (p *fakePlatform) StartWithOSEnabled() bool   { return p.startWithOS }
+func (p *fakePlatform) CanOpen() bool              { return false }
+func (p *fakePlatform) Open(string) error          { return nil }
 func (p *fakePlatform) SetStartWithOS(on bool) error {
 	p.startWithOS = on
 	return nil

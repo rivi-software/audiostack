@@ -22,11 +22,12 @@ import (
 	"audiostack-link/internal/procutil"
 )
 
-// Meter format: the second ffmpeg output. Raw 16-bit stereo at the full
-// sample rate, so the meters show true sample peaks.
+// PCM is the format of the audio between the processes: raw 16-bit stereo
+// at 48 kHz. The capture ffmpeg writes it, this program processes and
+// meters it, and the sender and the recorder read it.
 const (
-	MeterSampleRate = 48000
-	MeterChannels   = 2
+	PCMSampleRate = 48000
+	PCMChannels   = 2
 )
 
 // Info describes the ffmpeg that was found.
@@ -138,30 +139,60 @@ func fetchHelp() string {
 	return "Install an ffmpeg that includes libsrt."
 }
 
-// BuildArgs returns the full ffmpeg argument list for a validated config.
+// Three ffmpeg processes do the audio work, so that the recording does not
+// depend on the connection:
 //
-// One ffmpeg process has two outputs fed by the same capture:
+//  1. capture: reads the audio device and writes raw PCM on stdout
+//  2. send:    reads that PCM on stdin, encodes it, and sends it over SRT
+//  3. record:  reads the same PCM on stdin and writes it to files
 //
-//  1. the encoded stream, MPEG-TS over SRT, to the server
-//  2. raw PCM on stdout, which this program reads for the level meters
-//
-// ffmpeg only starts moving audio once every output is open, so the first
-// PCM bytes on stdout also mean: the SRT connection is up.
-func BuildArgs(cfg config.Config) ([]string, error) {
+// This program sits in the middle. It processes the PCM (gain, channels,
+// limiter), measures the levels, and hands a copy to the sender and to the
+// recorder. When the server is gone only the sender stops; the capture and
+// the recording keep going.
+
+var commonArgs = []string{"-hide_banner", "-nostats", "-loglevel", "level+info"}
+
+// pcmInputArgs open the raw PCM on stdin, for the sender and the recorder.
+var pcmInputArgs = []string{
+	"-f", "s16le", "-ar", strconv.Itoa(PCMSampleRate), "-ch_layout", "stereo", "-i", "pipe:0",
+}
+
+// pcmOutputArgs write the raw PCM to stdout, for the capture.
+var pcmOutputArgs = []string{
+	"-c:a", "pcm_s16le", "-ar", strconv.Itoa(PCMSampleRate), "-ac", strconv.Itoa(PCMChannels), "-f", "s16le", "pipe:1",
+}
+
+// CaptureArgs returns the arguments of the capture process.
+func CaptureArgs(cfg config.Config) ([]string, error) {
 	input, ok := devices.InputArgs(cfg.Device)
 	if !ok {
 		return nil, fmt.Errorf("audio device %q cannot be opened on this system", cfg.Device)
 	}
+	args := append([]string{}, commonArgs...)
+	args = append(args, "-nostdin")
+	args = append(args, input...)
+	args = append(args, "-map", "0:a:0", "-vn", "-sn", "-dn")
+	return append(args, pcmOutputArgs...), nil
+}
+
+// ProgressInterval is how often the sender reports how much it has sent.
+const ProgressInterval = 500 * time.Millisecond
+
+// SendArgs returns the arguments of the sender: PCM in, MPEG-TS over SRT out.
+//
+// -progress makes ffmpeg report on stderr, among other things, how many
+// bytes went out (total_size). The first report with bytes in it means the
+// SRT connection is up, and the reports give the send rate.
+func SendArgs(cfg config.Config) ([]string, error) {
 	codec, err := codecArgs(cfg)
 	if err != nil {
 		return nil, err
 	}
-
-	args := []string{"-hide_banner", "-nostats", "-loglevel", "level+info"}
-	args = append(args, input...)
-
-	// Output 1: SRT.
-	args = append(args, "-map", "0:a:0", "-vn", "-sn", "-dn")
+	args := append([]string{}, commonArgs...)
+	args = append(args, "-progress", "pipe:2", "-stats_period", strconv.FormatFloat(ProgressInterval.Seconds(), 'f', -1, 64))
+	args = append(args, pcmInputArgs...)
+	args = append(args, "-map", "0:a:0")
 	args = append(args, codec...)
 	args = append(args, "-ar", "48000", "-ac", "2", "-f", "mpegts")
 	// The SRT settings go in as options, not in the URL. ffmpeg does not
@@ -179,15 +210,73 @@ func BuildArgs(cfg config.Config) ([]string, error) {
 		args = append(args, "-srt_streamid", cfg.StreamID)
 	}
 	args = append(args, "srt://"+net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
-
-	// Output 2: level meter.
-	args = append(args,
-		"-map", "0:a:0", "-vn", "-sn", "-dn",
-		"-c:a", "pcm_s16le",
-		"-ar", strconv.Itoa(MeterSampleRate), "-ac", strconv.Itoa(MeterChannels),
-		"-f", "s16le", "pipe:1",
-	)
 	return args, nil
+}
+
+// RecordFilePrefix starts the name of every recording. Old recordings are
+// only ever deleted when their name starts with it.
+const RecordFilePrefix = "AudioStack Link "
+
+// RecordExt returns the file extension of a recording format.
+func RecordExt(format string) string {
+	if format == config.RecordOpus {
+		return ".opus"
+	}
+	return ".flac"
+}
+
+// RecordArgs returns the arguments of the recorder: PCM in, one file per
+// segment out, named after the time the file starts.
+func RecordArgs(cfg config.Config, dir string) []string {
+	args := append([]string{}, commonArgs...)
+	args = append(args, pcmInputArgs...)
+	args = append(args, "-map", "0:a:0")
+	format := "flac"
+	if cfg.RecordFormat == config.RecordOpus {
+		args = append(args, "-c:a", "libopus", "-b:a", "96k", "-application", "audio")
+		format = "ogg"
+	} else {
+		args = append(args, "-c:a", "flac")
+	}
+	// The file name is a strftime pattern, so a % in the folder name must
+	// be doubled.
+	pattern := filepath.Join(strings.ReplaceAll(dir, "%", "%%"), RecordFilePrefix+"%Y-%m-%d %H-%M-%S"+RecordExt(cfg.RecordFormat))
+	args = append(args,
+		"-f", "segment",
+		"-segment_format", format,
+		"-segment_time", strconv.Itoa(cfg.RecordSegmentMinutes*60),
+		"-segment_atclocktime", "1", // full hours, not an hour after the start
+		"-reset_timestamps", "1",
+		"-strftime", "1",
+		pattern,
+	)
+	return args
+}
+
+// Progress is what the sender's -progress reports say.
+type Progress struct {
+	TotalSize int64 // bytes sent, -1 when ffmpeg does not know yet
+}
+
+// progressKeys are the keys of a -progress report. A line with one of them
+// is a report, not a log message.
+var progressKeys = map[string]bool{
+	"frame": true, "fps": true, "bitrate": true, "total_size": true, "out_time_us": true,
+	"out_time_ms": true, "out_time": true, "dup_frames": true, "drop_frames": true,
+	"speed": true, "progress": true,
+}
+
+// ParseProgress recognises one line of a -progress report. ok is false for
+// any other line. Keys such as stream_0_0_q vary, so they are matched by form.
+func ParseProgress(line string) (key, value string, ok bool) {
+	key, value, found := strings.Cut(strings.TrimSpace(line), "=")
+	if !found || strings.ContainsAny(key, " []") {
+		return "", "", false
+	}
+	if progressKeys[key] || strings.HasPrefix(key, "stream_") {
+		return key, strings.TrimSpace(value), true
+	}
+	return "", "", false
 }
 
 func codecArgs(cfg config.Config) ([]string, error) {

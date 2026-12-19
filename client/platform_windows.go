@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"image/color"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +19,6 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 
 	"audiostack-link/internal/config"
-	"audiostack-link/internal/engine"
 	"audiostack-link/internal/icon"
 	"audiostack-link/internal/procutil"
 )
@@ -92,14 +92,19 @@ func messageBox(text string, flags uint32) {
 	windows.MessageBox(0, t, c, flags)
 }
 
-func openBrowser(url string) {
+func openBrowser(url string) { openPath(url) }
+
+// openPath shows a folder or a web page with what Windows uses for it.
+func openPath(target string) error {
 	verb, _ := windows.UTF16PtrFromString("open")
-	file, err := windows.UTF16PtrFromString(url)
+	file, err := windows.UTF16PtrFromString(target)
 	if err != nil {
-		return
+		return err
 	}
-	windows.ShellExecute(0, verb, file, nil, nil, windows.SW_SHOWNORMAL)
+	return windows.ShellExecute(0, verb, file, nil, nil, windows.SW_SHOWNORMAL)
 }
+
+func hasDesktop() bool { return !isService() }
 
 // ---------- tray ----------
 
@@ -111,6 +116,8 @@ func (trayPlatform) StartWithOSEnabled() bool   { return startWithWindowsEnabled
 func (trayPlatform) SetStartWithOS(on bool) error {
 	return setStartWithWindows(on)
 }
+func (trayPlatform) CanOpen() bool          { return true }
+func (trayPlatform) Open(path string) error { return openPath(path) }
 
 func runTray(opts options) int {
 	a, err := newApp(opts, appMode{platform: trayPlatform{}, logToFile: true})
@@ -138,128 +145,14 @@ func runTray(opts options) int {
 	return 0
 }
 
-func trayReady(a *app, opts options) {
-	icons := map[engine.State][]byte{
-		engine.StateStopped:      icon.ICO(icon.Idle),
-		engine.StateConnecting:   icon.ICO(icon.Warn),
-		engine.StateReconnecting: icon.ICO(icon.Warn),
-		engine.StateStreaming:    icon.ICO(icon.OK),
-		engine.StateError:        icon.ICO(icon.Error),
-	}
-	systray.SetIcon(icons[engine.StateStopped])
-	systray.SetTooltip(appName)
-
-	mStatus := systray.AddMenuItem("Stopped", "")
-	mStatus.Disable()
-	systray.AddSeparator()
-	mOpen := systray.AddMenuItem("Open settings", "Show the settings page in the browser")
-	mToggle := systray.AddMenuItem("Start streaming", "")
-	mAuto := systray.AddMenuItemCheckbox("Start with Windows", "Start this program when you sign in", startWithWindowsEnabled())
-	systray.AddSeparator()
-	mQuit := systray.AddMenuItem("Quit", "Stop streaming and close AudioStack Link")
-	systray.SetOnTapped(func() { openBrowser(a.url) })
-
-	// What the tray shows now, so it is only touched when something changed.
-	var shownState engine.State
-	var shownLine string
-	var shownRunning, shownAuto, first = false, mAuto.Checked(), true
-	refresh := func() {
-		st := a.engine.Status()
-		running := a.engine.Running()
-		line := trayLine(st)
-		if first || st.State != shownState {
-			systray.SetIcon(icons[st.State])
-			shownState = st.State
-		}
-		if first || line != shownLine {
-			mStatus.SetTitle(line)
-			tip := appName + " - " + line
-			if len(tip) > 120 { // Windows cuts tooltips at 127 characters
-				tip = tip[:120]
-			}
-			systray.SetTooltip(tip)
-			shownLine = line
-		}
-		if first || running != shownRunning {
-			if running {
-				mToggle.SetTitle("Stop streaming")
-			} else {
-				mToggle.SetTitle("Start streaming")
-			}
-			shownRunning = running
-		}
-		// The page can change this setting too.
-		if auto := startWithWindowsEnabled(); auto != shownAuto {
-			if auto {
-				mAuto.Check()
-			} else {
-				mAuto.Uncheck()
-			}
-			shownAuto = auto
-		}
-		first = false
-	}
-	refresh()
-
-	// First run, or the setup is not finished: show the page.
-	if !opts.autoStarted && (a.firstRun || a.store.Get().Validate() != nil) {
-		openBrowser(a.url)
-	}
-
-	events, unsubscribe := a.engine.Subscribe(false)
-	go func() {
-		defer unsubscribe()
-		tick := time.NewTicker(2 * time.Second)
-		defer tick.Stop()
-		for {
-			select {
-			case <-events:
-				refresh()
-			case <-tick.C:
-				refresh()
-			case <-mOpen.ClickedCh:
-				openBrowser(a.url)
-			case <-mToggle.ClickedCh:
-				switch {
-				case a.engine.Running():
-					go a.engine.Stop()
-				case a.store.Get().Validate() != nil:
-					openBrowser(a.url) // the page says what is missing
-				default:
-					a.engine.Start()
-				}
-			case <-mAuto.ClickedCh:
-				if err := setStartWithWindows(!startWithWindowsEnabled()); err != nil {
-					a.log.Addf("Cannot change the start-with-Windows setting: %v", err)
-				}
-				refresh()
-			case <-mQuit.ClickedCh:
-				systray.Quit()
-				return
-			}
-		}
-	}()
-}
-
-func trayLine(st engine.Status) string {
-	target := st.Target
-	if target == "" {
-		target = "the server"
-	}
-	switch st.State {
-	case engine.StateStreaming:
-		return "On air: " + target
-	case engine.StateConnecting:
-		return "Connecting to " + target
-	case engine.StateReconnecting:
-		return "Reconnecting to " + target
-	case engine.StateError:
-		return "Cannot start, open settings"
-	}
-	return "Stopped"
-}
-
 // ---------- start with Windows ----------
+
+const startWithOSMenu = "Start with Windows"
+
+func trayIcon(c color.NRGBA) []byte { return icon.ICO(c) }
+
+func startWithOSEnabled() bool     { return startWithWindowsEnabled() }
+func setStartWithOS(on bool) error { return setStartWithWindows(on) }
 
 func startWithWindowsEnabled() bool {
 	k, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.QUERY_VALUE)
@@ -299,6 +192,8 @@ type servicePlatform struct{}
 func (servicePlatform) Mode() string               { return "service" }
 func (servicePlatform) StartWithOSSupported() bool { return false }
 func (servicePlatform) StartWithOSEnabled() bool   { return false }
+func (servicePlatform) CanOpen() bool              { return false }
+func (servicePlatform) Open(string) error          { return errors.New("not available in the service") }
 func (servicePlatform) SetStartWithOS(bool) error {
 	return errors.New("the service starts with Windows by itself")
 }

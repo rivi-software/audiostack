@@ -5,6 +5,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // Dir is the per-user config folder on macOS and Linux.
@@ -14,4 +15,15 @@ func Dir() string {
 		base = os.TempDir()
 	}
 	return filepath.Join(base, "audiostack-link")
+}
+
+// DefaultRecordDir is in the Music folder on macOS, where people look for
+// audio, and next to the settings elsewhere.
+func DefaultRecordDir() string {
+	if runtime.GOOS == "darwin" {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			return filepath.Join(home, "Music", "AudioStack Link")
+		}
+	}
+	return filepath.Join(Dir(), "recordings")
 }

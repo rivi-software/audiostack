@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime"
 	"strconv"
 	"strings"
@@ -40,6 +41,10 @@ type Platform interface {
 	StartWithOSSupported() bool
 	StartWithOSEnabled() bool
 	SetStartWithOS(on bool) error
+	// CanOpen reports whether Open can show a folder to someone, which a
+	// Windows service cannot.
+	CanOpen() bool
+	Open(path string) error
 }
 
 // Server is the settings page.
@@ -67,6 +72,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/stop", s.handleStop)
 	mux.HandleFunc("PUT /api/startwithos", s.handleStartWithOS)
 	mux.HandleFunc("GET /api/logs", s.handleLogs)
+	mux.HandleFunc("POST /api/recordings/open", s.handleOpenRecordings)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 
 	static, err := fs.Sub(staticFiles, "static")
@@ -159,6 +165,13 @@ type stateResponse struct {
 	Codecs      []config.CodecInfo  `json:"codecs"`
 	FFmpeg      ffmpeg.Info         `json:"ffmpeg"`
 	StartWithOS startWithOSResponse `json:"startWithOS"`
+	// What the page needs to offer the settings.
+	DefaultRecordDir string `json:"defaultRecordDir"`
+	CanOpen          bool   `json:"canOpen"`
+	MinGainDb        int    `json:"minGainDb"`
+	MaxGainDb        int    `json:"maxGainDb"`
+	// What the last saved change did to a running stream, see engine.Change.
+	Change engine.Change `json:"change,omitempty"`
 }
 
 type startWithOSResponse struct {
@@ -186,6 +199,10 @@ func (s *Server) state() stateResponse {
 		StartWithOS: startWithOSResponse{
 			Supported: s.Platform.StartWithOSSupported(),
 		},
+		DefaultRecordDir: config.DefaultRecordDir(),
+		CanOpen:          s.Platform.CanOpen(),
+		MinGainDb:        config.MinGainDb,
+		MaxGainDb:        config.MaxGainDb,
 	}
 	if resp.StartWithOS.Supported {
 		resp.StartWithOS.Enabled = s.Platform.StartWithOSEnabled()
@@ -239,6 +256,16 @@ type configPatch struct {
 	AutoStart          *bool    `json:"autoStart"`
 	SilenceThresholdDb *float64 `json:"silenceThresholdDb"`
 	SilenceSeconds     *int     `json:"silenceSeconds"`
+
+	InputGainDb *float64 `json:"inputGainDb"`
+	Channels    *string  `json:"channels"`
+	Limiter     *bool    `json:"limiter"`
+
+	RecordEnabled        *bool   `json:"recordEnabled"`
+	RecordDir            *string `json:"recordDir"`
+	RecordFormat         *string `json:"recordFormat"`
+	RecordSegmentMinutes *int    `json:"recordSegmentMinutes"`
+	RecordKeepDays       *int    `json:"recordKeepDays"`
 }
 
 func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
@@ -267,7 +294,30 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			c.SilenceThresholdDb = *p.SilenceThresholdDb
 		}
 		setInt(&c.SilenceSeconds, p.SilenceSeconds)
+		if p.InputGainDb != nil {
+			c.InputGainDb = *p.InputGainDb
+		}
+		setStr(&c.Channels, p.Channels)
+		setBool(&c.Limiter, p.Limiter)
+		setBool(&c.RecordEnabled, p.RecordEnabled)
+		setStr(&c.RecordDir, p.RecordDir)
+		setStr(&c.RecordFormat, p.RecordFormat)
+		setInt(&c.RecordSegmentMinutes, p.RecordSegmentMinutes)
+		setInt(&c.RecordKeepDays, p.RecordKeepDays)
 
+		if p.Channels != nil {
+			switch *p.Channels {
+			case config.ChannelsStereo, config.ChannelsLeft, config.ChannelsRight, config.ChannelsMono:
+			default:
+				return fmt.Errorf("unknown channel choice %q", *p.Channels)
+			}
+		}
+		if p.RecordFormat != nil && *p.RecordFormat != config.RecordFLAC && *p.RecordFormat != config.RecordOpus {
+			return fmt.Errorf("unknown recording format %q", *p.RecordFormat)
+		}
+		if err := c.ValidateRecording(); err != nil {
+			return err
+		}
 		if p.Codec != nil {
 			if _, ok := config.CodecByID(*p.Codec); !ok {
 				return fmt.Errorf("unknown codec %q", *p.Codec)
@@ -287,8 +337,9 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, sentence(err))
 		return
 	}
-	s.applied()
-	writeJSON(w, http.StatusOK, s.state())
+	resp := s.state()
+	resp.Change = s.Engine.Reconfigure()
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
@@ -312,14 +363,27 @@ func (s *Server) handleImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Log.Addf("Imported connection settings for %s.", net.JoinHostPort(conn.Host, strconv.Itoa(conn.Port)))
-	s.applied()
-	writeJSON(w, http.StatusOK, s.state())
+	resp := s.state()
+	resp.Change = s.Engine.Reconfigure()
+	writeJSON(w, http.StatusOK, resp)
 }
 
-// applied makes a saved change take effect. A running stream reconnects with
-// the new settings; that takes a moment, so it happens in the background.
-func (s *Server) applied() {
-	go s.Engine.Restart()
+// handleOpenRecordings shows the recordings folder in Explorer or Finder.
+func (s *Server) handleOpenRecordings(w http.ResponseWriter, r *http.Request) {
+	if !s.Platform.CanOpen() {
+		writeError(w, http.StatusBadRequest, "Folders cannot be shown in this mode. The recordings are in "+s.Store.Get().RecordingDir()+".")
+		return
+	}
+	dir := s.Store.Get().RecordingDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		writeError(w, http.StatusInternalServerError, sentence(err))
+		return
+	}
+	if err := s.Platform.Open(dir); err != nil {
+		writeError(w, http.StatusInternalServerError, "The folder could not be shown: "+sentence(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"dir": dir})
 }
 
 func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
@@ -491,6 +555,12 @@ func (s *Server) Serve(l net.Listener) error {
 }
 
 func setStr(dst *string, src *string) {
+	if src != nil {
+		*dst = *src
+	}
+}
+
+func setBool(dst *bool, src *bool) {
 	if src != nil {
 		*dst = *src
 	}

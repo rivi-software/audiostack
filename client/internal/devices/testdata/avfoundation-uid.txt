@@ -1,0 +1,11 @@
+[AVFoundation indev @ 0x7f9b1c004a00] AVFoundation video devices:
+[AVFoundation indev @ 0x7f9b1c004a00] [0] Capture screen 0
+[AVFoundation indev @ 0x7f9b1c004a00] AVFoundation audio devices:
+[AVFoundation indev @ 0x7f9b1c004a00] [3] Pro Tools Audio Bridge 2-B  [uid:Pro Tools Audio Bridge 2-B_UID]
+[AVFoundation indev @ 0x7f9b1c004a00] [4] Pro Tools Audio Bridge 2-A  [uid:Pro Tools Audio Bridge 2-A_UID]
+[AVFoundation indev @ 0x7f9b1c004a00] [5] Pro Tools Audio Bridge 16  [uid:Pro Tools Audio Bridge 16_UID]
+[AVFoundation indev @ 0x7f9b1c004a00] [6] USB Audio CODEC  [uid:AppleUSBAudioEngine:Burr-Brown from TI:USB Audio CODEC:8340000:2]
+[AVFoundation indev @ 0x7f9b1c004a00] [7] Pro Tools Aggregate I/O  [uid:com.Avid.ProToolsAnalogIOAggregateDevice]
+[in#0 @ 0x7f9b1c004a00] Error opening input: Input/output error
+Error opening input file .
+Error opening input files: Input/output error

@@ -33,8 +33,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: audiostack-link
+          pattern: audiostack-link*
           path: release
+          merge-multiple: true
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -43,7 +44,11 @@ jobs:
         run: |
           version="${TAG#v}"
           ls -l release
-          (cd release && sha256sum --check SHA256SUMS.txt)
+          # Two jobs built the files, each with its own checksums: check
+          # both, then hand out one list.
+          (cd release && sha256sum --check SHA256SUMS.txt && sha256sum --check SHA256SUMS-macos.txt)
+          cat release/SHA256SUMS-macos.txt >> release/SHA256SUMS.txt
+          rm release/SHA256SUMS-macos.txt
 
           cat > notes.md <<NOTES
           ## AudioStack Link $version
@@ -52,9 +57,9 @@ jobs:
           | --- | --- |
           | \`AudioStack-Link-Setup-$version.exe\` | Windows 10 and 11, 64-bit. One installer: the program and its ffmpeg. |
           | \`audiostack-link-$version-linux-amd64.tar.gz\`, \`…-linux-arm64.tar.gz\` | Linux, command line only. Needs an ffmpeg with libsrt. |
-          | \`audiostack-link-$version-macos-arm64.tar.gz\`, \`…-macos-amd64.tar.gz\` | macOS, command line only. Needs an ffmpeg with libsrt. |
+          | \`AudioStack-Link-$version-macOS.dmg\` | macOS 13 or later, Apple silicon and Intel. A menu bar app, ffmpeg included. |
 
-          The installer is not signed. Windows shows "Windows protected your PC": choose **More info**, then **Run anyway**. \`SHA256SUMS.txt\` holds the checksums of all files.
+          The installer and the app are not signed by a known developer. Windows shows "Windows protected your PC": choose **More info**, then **Run anyway**. On a Mac, open the app once, then go to System Settings, Privacy & Security, and choose **Open Anyway**. \`SHA256SUMS.txt\` holds the checksums of all files.
 
           ## Server
 

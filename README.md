@@ -7,7 +7,7 @@ A streaming stack for radio stations. Studios send audio over SRT; the server ke
 - Icecast streams in MP3, AAC-LC, HE-AAC v1/v2, Opus, Ogg Vorbis and FLAC. HLS in AAC, HE-AAC, MP3 and FLAC, as one adaptive playlist per station.
 - A listener limit per station, counted over Icecast and HLS together.
 - HTTPS everywhere, with certificates that renew by themselves.
-- A Windows program for the studio PC, [AudioStack Link](client/README.md), that sends a sound card to the server. It comes as one installer.
+- A program for the studio computer, [AudioStack Link](client/README.md), that sends a sound card to the server, keeps a safety recording, and shows how well the line holds up. It comes as one installer for Windows and as a menu bar app for macOS.
 
 It plays no music of its own. The only file it plays is the emergency file.
 
@@ -177,7 +177,7 @@ The repository is a Bun workspace.
 | `packages/engine` | The engine agent, and `liq/lib.liq`, the Liquidsoap library every station script includes |
 | `packages/server` | The controller |
 | `packages/web` | The dashboard (React, Vite, Tailwind) |
-| `client` | AudioStack Link for Windows (Go), and its installer |
+| `client` | AudioStack Link (Go), its Windows installer and its macOS app |
 | `docker`, `deploy`, `scripts` | Images, the CentOS installer, test and helper scripts |
 | `.github/workflows` | CI and the release, on GitHub Actions |
 
@@ -203,11 +203,12 @@ CI runs on every pull request and on every push to `main`, in two places.
 | Server packages | Type check, unit tests, dashboard build, and a generated station script checked by the Liquidsoap of the engine image. |
 | Whole stack in Docker | Builds the four images from `docker-compose.yml`, starts them with `docker compose`, and runs [scripts/smoke-test.sh](scripts/smoke-test.sh) against them, with an ffmpeg sending over SRT as the studio. On `main` and on version tags it also publishes the images (see below). |
 
-GitHub Actions runs [ci.yml](.github/workflows/ci.yml), for AudioStack Link. It stays on GitHub because its installer is tested on Windows, and Depot CI has no Windows machines:
+GitHub Actions runs [ci.yml](.github/workflows/ci.yml), for AudioStack Link. It stays on GitHub because its installer is tested on Windows and its app is built on a Mac, and Depot CI has neither:
 
 | Job | What it does |
 | --- | --- |
-| AudioStack Link | `gofmt`, `go vet` for Windows, Linux and macOS, unit tests, the client's end-to-end test, and all release files: the Windows installer and the programs for Linux and macOS. |
+| AudioStack Link | `gofmt`, `go vet` for Windows, Linux and macOS, unit tests, the client's end-to-end test, and the release files for Windows and Linux: the installer and the Linux programs. |
+| AudioStack Link for macOS | On a Mac: unit tests, the universal app with its ffmpeg in a disk image, and a smoke test that streams and records with the built app. |
 | AudioStack Link on Windows | Unit tests on Windows. Then the installer, for real: install, stream a test tone with the installed ffmpeg, set up the service, update while it runs, uninstall. |
 
 Run the Depot CI workflow on your own changes before pushing them: `depot ci run --workflow .depot/workflows/ci.yml` (add `--job stack` for one job). It uploads uncommitted changes as a patch.
@@ -240,7 +241,7 @@ The tag starts two things. Depot CI builds and tests the images of that commit a
 | --- | --- |
 | `AudioStack-Link-Setup-1.2.0.exe` | Windows 10 and 11, 64-bit. One installer: the program and its ffmpeg. |
 | `audiostack-link-1.2.0-linux-amd64.tar.gz`, `…-linux-arm64.tar.gz` | Linux, command line only |
-| `audiostack-link-1.2.0-macos-arm64.tar.gz`, `…-macos-amd64.tar.gz` | macOS, command line only |
+| `AudioStack-Link-1.2.0-macOS.dmg` | macOS 13 or later, Apple silicon and Intel: the menu bar app, ffmpeg included |
 | `SHA256SUMS.txt` | Checksums of the files above |
 
 A tag with a suffix, such as `v1.2.0-rc.1`, gives a pre-release. If a run fails halfway, start it again from the Actions page: it adds to the release that is there.
@@ -270,4 +271,4 @@ Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md
 
 ## License
 
-AudioStack is released under the [MIT License](LICENSE). AudioStack Link's installer bundles FFmpeg, which has licences of its own; they are installed next to the program in `LICENSES.txt`.
+AudioStack is released under the [MIT License](LICENSE). AudioStack Link's Windows installer and macOS app bundle FFmpeg, which has licences of its own; they come with the program in `LICENSES.txt`. The FFmpeg in the macOS app is a GPL build.

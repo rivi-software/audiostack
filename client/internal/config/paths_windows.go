@@ -16,3 +16,7 @@ func Dir() string {
 	}
 	return filepath.Join(base, "AudioStack Link")
 }
+
+// DefaultRecordDir is next to the settings, so the tray program and the
+// service record to the same place.
+func DefaultRecordDir() string { return filepath.Join(Dir(), "Recordings") }

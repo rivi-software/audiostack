@@ -52,6 +52,23 @@
       </div>
     </section>
 
+    <section class="card" id="health-card" hidden>
+      <div class="card-head">
+        <h2>Connection health</h2>
+        <span class="pill" id="quality" data-quality="">&ndash;</span>
+      </div>
+      <div class="stats">
+        <div class="stat"><span class="v" id="h-rate">&ndash;</span><span class="k">sending now</span></div>
+        <div class="stat"><span class="v" id="h-onair">&ndash;</span><span class="k">on air since start</span></div>
+        <div class="stat"><span class="v" id="h-dropped">&ndash;</span><span class="k">audio dropped</span></div>
+        <div class="stat"><span class="v" id="h-sent">&ndash;</span><span class="k">sent since start</span></div>
+      </div>
+      <canvas class="graph" id="h-graph" height="64" aria-label="Send rate over the last two minutes"></canvas>
+      <div class="graph-legend"><span>2 min ago</span><span id="h-graph-note"></span><span>now</span></div>
+      <p class="hint" id="quality-hint" hidden></p>
+      <ul class="events" id="h-events"></ul>
+    </section>
+
     <form id="settings" autocomplete="off" novalidate>
       <section class="card">
         <h2>Server</h2>
@@ -104,6 +121,64 @@
           </label>
           <div class="msg wide" id="codec-msg" hidden></div>
         </div>
+        <h3>Input processing <span class="opt">takes effect at once, without reconnecting</span></h3>
+        <div class="grid">
+          <label class="wide">Input gain <output id="gain-out">0.0 dB</output>
+            <input type="range" id="gain" min="-24" max="24" step="0.5" value="0">
+          </label>
+          <label>Channels
+            <select id="channels">
+              <option value="stereo">Stereo, as it comes</option>
+              <option value="left">Left input on both sides</option>
+              <option value="right">Right input on both sides</option>
+              <option value="mono">Mono: left and right mixed</option>
+            </select>
+          </label>
+          <label class="check check-inline">
+            <input type="checkbox" id="limiter">
+            <span>Limiter: keep peaks under -1 dBFS</span>
+          </label>
+          <div class="msg wide" id="processing-msg" hidden></div>
+        </div>
+        <p class="hint">The meters show the input after this processing, as it is sent and recorded.</p>
+      </section>
+
+      <section class="card">
+        <h2>Safety recording</h2>
+        <p class="hint">Keeps a copy of the input in files on this computer. It goes on while the connection to the server is down, so nothing is lost.</p>
+        <label class="check">
+          <input type="checkbox" name="recordEnabled">
+          <span>Record the input on this computer</span>
+        </label>
+        <div class="grid">
+          <label class="wide">Folder
+            <input type="text" name="recordDir" spellcheck="false">
+          </label>
+          <label>Format
+            <select name="recordFormat">
+              <option value="flac">FLAC, lossless (about 400 MB per hour)</option>
+              <option value="opus">Opus 96 kbit/s (about 45 MB per hour)</option>
+            </select>
+          </label>
+          <label>New file every
+            <select name="recordSegmentMinutes">
+              <option value="15">15 minutes</option>
+              <option value="30">30 minutes</option>
+              <option value="60">hour</option>
+              <option value="120">2 hours</option>
+            </select>
+          </label>
+          <label>Delete recordings after (days)
+            <input type="number" name="recordKeepDays" min="0" max="3650">
+          </label>
+          <p class="hint hint-inline">0 keeps everything. Recording pauses when less than 1 GB is free.</p>
+        </div>
+        <div class="rec-status">
+          <span class="rec-dot" id="rec-dot"></span>
+          <span id="rec-line">Off.</span>
+          <button class="btn" type="button" id="open-rec" hidden>Open folder</button>
+        </div>
+        <div class="msg" id="rec-msg" hidden></div>
       </section>
 
       <section class="card">
@@ -114,7 +189,7 @@
         </label>
         <label class="check" id="startwithos-row" hidden>
           <input type="checkbox" id="startwithos">
-          <span>Start this program when I sign in to Windows</span>
+          <span id="startwithos-label">Start this program when I sign in to Windows</span>
         </label>
         <div class="grid">
           <label>Warn when silent for (seconds)
