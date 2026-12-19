@@ -1,6 +1,7 @@
 {
   "name": "audiostack",
   "private": true,
+  "license": "MIT",
   "version": "0.1.0",
   "description": "Multi-station radio streaming stack: SRT ingest, emergency fallback, Icecast-KH + HLS distribution, dashboard and listener analytics.",
   "workspaces": ["packages/*"],

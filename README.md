@@ -46,7 +46,8 @@ The engine and the controller are separate on purpose. Restarting or updating th
 You need a server with a public address, a host name that points to it, and root access. The installer also fits RHEL, AlmaLinux and Rocky Linux 9 and 10.
 
 ```bash
-# copy this repository to the server, for example to /opt/audiostack, then:
+sudo dnf install -y git
+sudo git clone https://github.com/rivi-software/audiostack.git /opt/audiostack
 cd /opt/audiostack
 sudo deploy/install-centos.sh --stream-domain stream.example.com
 ```
@@ -138,7 +139,7 @@ All commands run in the installation directory.
 ```bash
 sudo docker compose ps                  # state of the four services
 sudo docker compose logs -f engine      # Liquidsoap output of every station
-sudo docker compose up -d --build       # apply an update after copying new code
+sudo git pull && sudo docker compose up -d --build   # update to the latest code
 sudo docker compose restart server      # restart the dashboard; audio keeps running
 sudo docker compose down                # stop everything: every station goes off air
 ```
@@ -213,9 +214,8 @@ A tag with a suffix, such as `v1.2.0-rc.1`, gives a pre-release. If a run fails 
 
 Good to know:
 
-- The release does not touch a running server. Update a server as before: copy the code and run `sudo docker compose up -d --build`.
+- The release does not touch a running server. To update a server, check out the new tag (`sudo git fetch --tags && sudo git checkout v1.2.0`) and run `sudo docker compose up -d --build`.
 - The installer is not signed, so Windows shows a warning before it starts. Signing needs a code signing certificate.
-- While this repository is private, only people with access to it can download from the releases page.
 - The ffmpeg inside the installer is fixed in [client/installer/ffmpeg.env](client/installer/ffmpeg.env). A new ffmpeg is a change to that file.
 
 ## Known limits
@@ -230,3 +230,11 @@ Good to know:
 ## Credits
 
 The SRT input chain in `lib.liq` (buffer trimming and the clock-drift controller) is adapted from [zwfm-liquidsoap](https://github.com/oszuidwest/zwfm-liquidsoap) by Omroepstichting ZuidWest and Stichting BredaNu, MIT licensed. The emergency copies in Icecast follow an idea from [AzuraCast](https://github.com/AzuraCast/AzuraCast).
+
+## Contributing
+
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up, test and submit a change. To report a security problem, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
+
+## License
+
+AudioStack is released under the [MIT License](LICENSE). AudioStack Link's installer bundles FFmpeg, which has licences of its own; they are installed next to the program in `LICENSES.txt`.
