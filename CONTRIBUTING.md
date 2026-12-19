@@ -41,6 +41,18 @@ The [README](README.md#developing) describes the layout of the repository and th
 
 A change that touches the audio path (the engine, `lib.liq`, the Liquidsoap or Icecast config generators) should say how it was tested with real audio.
 
+## Contributor License Agreement
+
+Before we can merge your first pull request, you sign the [Contributor License Agreement](CLA.md) once. You keep the copyright in your work; the agreement gives RIVI Software the right to distribute it, also under a licence other than the current one.
+
+The CLA check on your pull request tells you how: post this comment on the pull request.
+
+```
+I have read the CLA Document and I hereby sign the CLA
+```
+
+The check then passes, for this and all your later pull requests. If it does not update, comment `recheck`.
+
 ## License
 
-By contributing, you agree that your contribution is released under the [MIT License](LICENSE) of this project.
+AudioStack is released under the [MIT License](LICENSE).
