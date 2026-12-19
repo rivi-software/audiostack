@@ -142,6 +142,7 @@ function Navigation() {
           <IconLogout />
         </IconButton>
       </div>
+      <p className="shrink-0 px-4 pb-3 text-[11px] text-ink-3">AudioStack by RIVI Software</p>
     </div>
   );
 }

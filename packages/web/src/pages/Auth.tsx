@@ -27,6 +27,7 @@ function Shell({ title, lead, children }: { title: string; lead: string; childre
           <p className="mt-1 text-sm text-ink-3">{lead}</p>
           {children}
         </div>
+        <p className="mt-6 text-center text-xs text-ink-3">AudioStack by RIVI Software</p>
       </div>
     </div>
   );
