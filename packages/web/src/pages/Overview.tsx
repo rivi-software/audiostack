@@ -231,7 +231,10 @@ export function OverviewPage() {
 
   const engineOk = snapshot?.engineOk ?? system?.engine.ok ?? null;
   const icecastOk = snapshot?.icecastOk ?? system?.icecast.ok ?? null;
-  const posthog = system?.posthog;
+  // PostHog is set per station: this row sums up the stations that send to it.
+  const posthog = system ? stations.flatMap((s) => (system.posthog[s.id]?.enabled ? [{ station: s, ...system.posthog[s.id]! }] : [])) : null;
+  const posthogFailing = posthog?.filter((p) => p.lastError) ?? [];
+  const posthogLastSent = posthog?.map((p) => p.lastSuccessAt ?? '').sort().at(-1) || null;
 
   return (
     <>
@@ -277,16 +280,16 @@ export function OverviewPage() {
             />
             <HealthRow
               name="PostHog analytics"
-              tone={!posthog ? 'neutral' : !posthog.enabled ? 'neutral' : posthog.lastError ? 'warning' : 'good'}
-              label={!posthog ? 'Checking' : !posthog.enabled ? 'Off' : posthog.lastError ? 'Failing' : 'Sending'}
+              tone={!posthog || posthog.length === 0 ? 'neutral' : posthogFailing.length > 0 ? 'warning' : 'good'}
+              label={!posthog ? 'Checking' : posthog.length === 0 ? 'Off' : posthogFailing.length > 0 ? 'Failing' : 'Sending'}
               detail={
-                !posthog?.enabled
+                !posthog || posthog.length === 0
                   ? null
-                  : posthog.lastError
-                    ? posthog.lastError
-                    : posthog.lastSuccessAt
-                      ? `Last sent ${formatAgo(posthog.lastSuccessAt)}`
-                      : 'Nothing sent yet'
+                  : posthogFailing.length > 0
+                    ? posthogFailing.length === 1
+                      ? `${posthogFailing[0]!.station.name}: ${posthogFailing[0]!.lastError}`
+                      : `${plural(posthogFailing.length, 'station')} cannot deliver`
+                    : `${posthog.length} of ${plural(stations.length, 'station')}, ${posthogLastSent ? `last sent ${formatAgo(posthogLastSent)}` : 'nothing sent yet'}`
               }
             />
           </ul>

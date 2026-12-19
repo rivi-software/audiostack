@@ -1,5 +1,6 @@
 import {
   DEFAULT_HLS,
+  DEFAULT_POSTHOG,
   DEFAULT_SILENCE,
   StationInputSchema,
   StationSchema,
@@ -41,6 +42,7 @@ function hydrate(row: StationRow): Station | null {
       fallback: null,
       metadataToken: '',
       ...stored,
+      posthog: { ...DEFAULT_POSTHOG, ...(stored.posthog as object | undefined) },
       id: row.id,
       slug: row.slug,
       createdAt: row.created_at,

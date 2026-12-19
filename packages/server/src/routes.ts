@@ -126,13 +126,7 @@ router.add('GET', '/api/system', (ctx) => {
       error: monitor.engineError,
     },
     icecast: monitor.icecast,
-    posthog: {
-      enabled: posthog.enabled,
-      lastError: posthog.lastError,
-      lastSuccessAt: posthog.lastSuccessAt,
-      queued: posthog.queued,
-      sent: posthog.sent,
-    },
+    posthog: Object.fromEntries(listStations().map((station) => [station.id, posthog.status(station)])),
   };
   return json(info);
 });
@@ -328,6 +322,14 @@ router.add('GET', '/api/stations/:id/inputs/:inputId/client-config', (ctx) => {
   });
 });
 
+// Accepts the values from the form, so they can be tried before saving.
+router.add('POST', '/api/stations/:id/posthog/test', async (ctx) => {
+  const station = getStation(ctx.params.id ?? '');
+  const body = object(await ctx.req.json().catch(() => ({})));
+  const candidate = { ...station.posthog, ...object(body.posthog) } as typeof station.posthog;
+  return json(await posthog.test(station, candidate));
+});
+
 // ---------------------------------------------------------------------------
 // Listeners and events
 // ---------------------------------------------------------------------------
@@ -359,14 +361,7 @@ router.add('PUT', '/api/settings', async (ctx) => {
   return json(settings);
 });
 
-// Both tests accept the values from the form, so they can be tried before saving.
-router.add('POST', '/api/settings/posthog/test', async (ctx) => {
-  const body = object(await ctx.req.json().catch(() => ({})));
-  const current = getSettings().posthog;
-  const candidate = { ...current, ...object(body.posthog) } as typeof current;
-  return json(await posthog.test(candidate));
-});
-
+// Accepts the address from the form, so it can be tried before saving.
 router.add('POST', '/api/settings/webhook/test', async (ctx) => {
   const body = object(await ctx.req.json().catch(() => ({})));
   const url = typeof body.webhookUrl === 'string' && body.webhookUrl ? body.webhookUrl : getSettings().alerts.webhookUrl;

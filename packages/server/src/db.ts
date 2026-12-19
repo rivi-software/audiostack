@@ -64,6 +64,15 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (time, station_id, stream_id)
   ) WITHOUT ROWID;
   `,
+  // PostHog moved from the global settings to each station. Stations that
+  // existed before keep sending to the project the installation used. The
+  // old value stays in the settings row, where nothing reads it any more.
+  `
+  UPDATE stations
+  SET config = json_set(config, '$.posthog', json((SELECT json_extract(value, '$.posthog') FROM kv WHERE key = 'settings')))
+  WHERE CASE WHEN json_valid(config) THEN json_type(config, '$.posthog') IS NULL ELSE 0 END
+    AND (SELECT CASE WHEN json_valid(value) THEN json_type(value, '$.posthog') END FROM kv WHERE key = 'settings') = 'object';
+  `,
 ];
 
 function open(): Database {

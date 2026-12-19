@@ -13,6 +13,7 @@
  *   POST /api/mock/health           {"engineOk":true,"icecastOk":true}
  *   A station whose name contains "reject" has its next save rejected by the "engine".
  *   A station whose name contains "offline" is saved while the "engine" is unreachable.
+ *   A station whose PostHog key does not start with "phc_" has its events refused by "PostHog".
  *   MOCK_HLS_DIR=/path/to/dir  serves that directory (master.m3u8, variant playlists and
  *   segments) as the HLS stream of every station, to try the HLS player with a real stream.
  *   Without it the mock has no HLS and the player reports that.
@@ -37,6 +38,7 @@ import {
   type ListenerHistory,
   type ListenerSummary,
   type LiveSnapshot,
+  type PostHogStatus,
   type SaveStationResponse,
   type SessionInfo,
   type Settings,
@@ -62,7 +64,6 @@ const sessions = new Map<string, number>();
 let nextUserId = 1;
 let settings: Settings = { ...DEFAULT_SETTINGS, srtHost: 'stream.example.com' };
 let health = { engineOk: true, icecastOk: true };
-const posthog = { lastError: null as string | null, lastSuccessAt: null as string | null, sent: 0 };
 
 const stations: Station[] = [];
 const forced = new Map<string, string>();
@@ -79,6 +80,16 @@ let nextEventId = 1;
 function addEvent(stationId: string | null, level: EventLevel, type: string, message: string, at = Date.now()): void {
   events.unshift({ id: nextEventId++, time: new Date(at).toISOString(), stationId, level, type, message });
   if (events.length > 2000) events.length = 2000;
+}
+
+const POSTHOG_REFUSED = 'PostHog answered HTTP 401: invalid API key';
+
+function posthogStatus(station: Station): PostHogStatus {
+  const { enabled, host, apiKey } = station.posthog;
+  if (!enabled || !host || !apiKey) return { enabled: false, lastError: null, lastSuccessAt: null, queued: 0, sent: 0 };
+  if (!apiKey.startsWith('phc_')) return { enabled: true, lastError: POSTHOG_REFUSED, lastSuccessAt: null, queued: 14, sent: 0 };
+  const minutes = Math.floor((Date.now() - started) / 60_000);
+  return { enabled: true, lastError: null, lastSuccessAt: new Date(Date.now() - 4000).toISOString(), queued: 0, sent: 1280 + minutes * 6 };
 }
 
 function makeStation(name: string, slug: string, firstPort: number, ageDays: number): Station {
@@ -98,6 +109,8 @@ function seed(): void {
   jazz.genre = 'Jazz';
   jazz.maxListeners = 250;
   jazz.fallback = { name: 'jazz-emergency-loop.flac', size: 121_660_112, durationSec: 2710, uploadedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(), version: 'e5f6a7b8' };
+  // One station sends to PostHog, the other does not: PostHog is set per station.
+  noord.posthog = { ...noord.posthog, enabled: true, apiKey: 'phc_mockRadioNoord7Qm2Xv9LkT4' };
 
   stations.push(noord, jazz);
   for (const input of noord.inputs) inputSim.set(input.id, { connected: true, silent: false, since: Date.now() - 6 * 3600_000 });
@@ -117,8 +130,8 @@ function seed(): void {
   addEvent(jazz.id, 'info', 'fallback_uploaded', 'Emergency file replaced: jazz-emergency-loop.flac.', Date.now() - 3 * 24 * hour);
   addEvent(jazz.id, 'warning', 'input_disconnected', 'Studio disconnected.', Date.now() - 42 * 60_000);
   addEvent(jazz.id, 'error', 'failover', 'On air changed from Studio to the emergency file.', Date.now() - 42 * 60_000 + 1000);
-  addEvent(null, 'warning', 'posthog_failed', 'PostHog delivery failed: timeout. 12 events queued for retry.', Date.now() - 9 * hour);
-  addEvent(null, 'info', 'posthog_recovered', 'PostHog delivery works again.', Date.now() - 9 * hour + 120_000);
+  addEvent(noord.id, 'warning', 'posthog_failed', 'PostHog delivery failed: timeout. 12 events queued for retry.', Date.now() - 9 * hour);
+  addEvent(noord.id, 'info', 'posthog_recovered', 'PostHog delivery works again.', Date.now() - 9 * hour + 120_000);
 }
 seed();
 
@@ -570,7 +583,7 @@ async function handleApi(req: Request, path: string, url: URL): Promise<Response
       srtHost: settings.srtHost,
       engine: health.engineOk ? { ok: true, version: '0.1.0', liquidsoapVersion: '2.4.7', error: null } : { ok: false, version: null, liquidsoapVersion: null, error: 'connect ECONNREFUSED engine:9100' },
       icecast: health.icecastOk ? { ok: true, version: 'Icecast 2.4.0-kh23', error: null } : { ok: false, version: null, error: 'No answer from icecast:8000' },
-      posthog: { enabled: settings.posthog.enabled, lastError: posthog.lastError, lastSuccessAt: posthog.lastSuccessAt, queued: posthog.lastError ? 14 : 0, sent: posthog.sent },
+      posthog: Object.fromEntries(stations.map((station) => [station.id, posthogStatus(station)])),
     };
     return json(info);
   }
@@ -725,6 +738,10 @@ async function handleApi(req: Request, path: string, url: URL): Promise<Response
       nowPlaying.set(station.id, { title: data.title, artist: data.artist ?? '' });
       return ok();
     }
+    if (rest === '/posthog/test' && method === 'POST') {
+      await Bun.sleep(500);
+      return station.posthog.apiKey.startsWith('phc_') ? json({ ok: true }) : json({ ok: false, error: POSTHOG_REFUSED });
+    }
     if (rest === '/logs' && method === 'GET') {
       const now = Date.now();
       const stamp = (at: number) => new Date(at).toISOString().replace('T', ' ').slice(0, 19);
@@ -773,21 +790,9 @@ async function handleApi(req: Request, path: string, url: URL): Promise<Response
   if (path === '/settings' && method === 'PUT') {
     const parsed = SettingsSchema.safeParse(await body(req));
     if (!parsed.success) return fail(400, 'Some fields need attention.', issuesToFields(parsed.error.issues));
-    if (parsed.data.posthog.enabled && !parsed.data.posthog.apiKey) return fail(400, 'Some fields need attention.', { 'posthog.apiKey': 'Enter the project API key, or turn PostHog off.' });
     settings = parsed.data;
     addEvent(null, 'info', 'settings_changed', `Settings changed by ${user.username}.`);
     return json(settings);
-  }
-  if (path === '/settings/posthog/test' && method === 'POST') {
-    await Bun.sleep(500);
-    if (!settings.posthog.apiKey.startsWith('phc_')) {
-      posthog.lastError = 'PostHog answered 401: invalid API key';
-      return json({ ok: false, error: posthog.lastError });
-    }
-    posthog.lastError = null;
-    posthog.lastSuccessAt = new Date().toISOString();
-    posthog.sent += 1;
-    return json({ ok: true });
   }
   if (path === '/settings/webhook/test' && method === 'POST') {
     await Bun.sleep(400);

@@ -121,6 +121,34 @@ export const HlsSchema = z.object({
 });
 export type HlsSettings = z.infer<typeof HlsSchema>;
 
+/** Where one station sends its listener events. Every station can have its own PostHog project. */
+export const PostHogSchema = z.object({
+  enabled: z.boolean(),
+  /** Ingestion host, for example "https://eu.i.posthog.com". */
+  host: z.union([z.literal(''), z.url({ protocol: /^https?$/ }).max(200)]),
+  /** Project API key ("phc_..."). Write-only for the public capture endpoint. */
+  apiKey: z.string().trim().max(200),
+  /** Send the listener IP so PostHog can add country and city. */
+  sendIp: z.boolean(),
+  /** Use a new anonymous id per listener every day instead of a stable one. */
+  rotateIdsDaily: z.boolean(),
+  /** Minutes between "listeners snapshot" events per stream. 0 turns them off. */
+  snapshotIntervalMin: z.number().int().min(0).max(1440),
+  /** Also send failover and input events. */
+  operationalEvents: z.boolean(),
+});
+export type PostHogSettings = z.infer<typeof PostHogSchema>;
+
+export const DEFAULT_POSTHOG: PostHogSettings = {
+  enabled: false,
+  host: 'https://eu.i.posthog.com',
+  apiKey: '',
+  sendIp: true,
+  rotateIdsDaily: false,
+  snapshotIntervalMin: 5,
+  operationalEvents: true,
+};
+
 const StationBase = z.object({
   id: IdSchema,
   slug: SlugSchema,
@@ -146,6 +174,7 @@ const StationBase = z.object({
    * station process itself is down (restart, crash, engine update).
    */
   icecastFallback: z.boolean(),
+  posthog: PostHogSchema,
 });
 
 function checkStation(st: z.infer<typeof StationBase>, ctx: z.RefinementCtx): void {
@@ -169,8 +198,15 @@ function checkStation(st: z.infer<typeof StationBase>, ctx: z.RefinementCtx): vo
   );
 }
 
+/** Only asked of what the dashboard saves: a stored station must stay readable whatever its PostHog fields hold. */
+function checkPostHog(st: z.infer<typeof StationBase>, ctx: z.RefinementCtx): void {
+  if (!st.posthog.enabled) return;
+  if (!st.posthog.host) ctx.addIssue({ code: 'custom', path: ['posthog', 'host'], message: 'Required when PostHog is on' });
+  if (!st.posthog.apiKey) ctx.addIssue({ code: 'custom', path: ['posthog', 'apiKey'], message: 'Required when PostHog is on' });
+}
+
 /** What the dashboard edits. `fallback` is managed by the upload endpoints, not by PUT. */
-export const StationInputSchema = StationBase.superRefine(checkStation);
+export const StationInputSchema = StationBase.superRefine(checkStation).superRefine(checkPostHog);
 export type StationInput = z.infer<typeof StationInputSchema>;
 
 export const StationSchema = StationBase.extend({
@@ -240,6 +276,7 @@ export function newStationInput(name: string, slug: string, firstPort: number): 
     maxListeners: 0,
     hls: { ...DEFAULT_HLS },
     icecastFallback: true,
+    posthog: { ...DEFAULT_POSTHOG },
   };
 }
 
@@ -260,21 +297,6 @@ export const SettingsSchema = z.object({
     /** Sessions shorter than this are dropped as noise (pre-loaders, crawlers). */
     minSessionSec: z.number().int().min(0).max(120),
   }),
-  posthog: z.object({
-    enabled: z.boolean(),
-    /** Ingestion host, for example "https://eu.i.posthog.com". */
-    host: z.union([z.literal(''), z.url({ protocol: /^https?$/ }).max(200)]),
-    /** Project API key ("phc_..."). Write-only for the public capture endpoint. */
-    apiKey: z.string().trim().max(200),
-    /** Send the listener IP so PostHog can add country and city. */
-    sendIp: z.boolean(),
-    /** Use a new anonymous id per listener every day instead of a stable one. */
-    rotateIdsDaily: z.boolean(),
-    /** Minutes between "listeners snapshot" events per stream. 0 turns them off. */
-    snapshotIntervalMin: z.number().int().min(0).max(1440),
-    /** Also send failover and input events. */
-    operationalEvents: z.boolean(),
-  }),
   alerts: z.object({
     /** Receives a JSON POST when a station fails over, loses an input or recovers. */
     webhookUrl: z.union([z.literal(''), z.url({ protocol: /^https?$/ }).max(500)]),
@@ -286,14 +308,5 @@ export const DEFAULT_SETTINGS: Settings = {
   publicStreamUrl: '',
   srtHost: '',
   analytics: { pollIntervalSec: 15, retentionDays: 90, minSessionSec: 5 },
-  posthog: {
-    enabled: false,
-    host: 'https://eu.i.posthog.com',
-    apiKey: '',
-    sendIp: true,
-    rotateIdsDaily: false,
-    snapshotIntervalMin: 5,
-    operationalEvents: true,
-  },
   alerts: { webhookUrl: '' },
 };

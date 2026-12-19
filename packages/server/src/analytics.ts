@@ -104,7 +104,9 @@ class ListenerTracker {
   private readonly sessions = new Map<string, Tracked>();
   private counts = new Map<string, Map<string, number>>();
   private lastMinute = 0;
-  private lastSnapshotAt = Date.now();
+  private readonly startedAt = Date.now();
+  /** When each station last sent its listener counts to PostHog, by station id. */
+  private readonly lastSnapshotAt = new Map<string, number>();
   private salt = '';
   icecastReachable = true;
 
@@ -146,12 +148,12 @@ class ListenerTracker {
     }
   }
 
-  private hash(ip: string, userAgent: string): string {
-    const day = getSettings().posthog.rotateIdsDaily ? new Date().toISOString().slice(0, 10) : '';
+  private hash(ip: string, userAgent: string, rotateDaily: boolean): string {
+    const day = rotateDaily ? new Date().toISOString().slice(0, 10) : '';
     return new Bun.CryptoHasher('sha256').update(`${this.salt}|${day}|${ip}|${userAgent}`).digest('hex').slice(0, 32);
   }
 
-  private properties(session: Tracked, station: Station | undefined, stream: Stream | undefined): Record<string, unknown> {
+  private properties(session: Tracked, station: Station, stream: Stream | undefined): Record<string, unknown> {
     let referringDomain = '';
     try {
       if (session.referrer) referringDomain = new URL(session.referrer).hostname;
@@ -160,8 +162,8 @@ class ListenerTracker {
     }
     return {
       station_id: session.stationId,
-      station_slug: station?.slug ?? '',
-      station_name: station?.name ?? '',
+      station_slug: station.slug,
+      station_name: station.name,
       stream_id: session.streamId,
       stream_name: stream?.name ?? '',
       protocol: session.protocol,
@@ -178,7 +180,8 @@ class ListenerTracker {
 
   async poll(): Promise<void> {
     const settings = getSettings();
-    const stations = listStations().filter((s) => s.enabled);
+    const allStations = listStations();
+    const stations = allStations.filter((s) => s.enabled);
     const now = Date.now();
     const seen = new Map<string, { raw: RawListener; station: Station; stream: Stream }>();
 
@@ -235,7 +238,7 @@ class ListenerTracker {
             userAgent: raw.userAgent,
             client: clientFamily(raw.userAgent),
             referrer: raw.referrer,
-            listenerHash: this.hash(raw.ip, raw.userAgent),
+            listenerHash: this.hash(raw.ip, raw.userAgent, station.posthog.rotateIdsDaily),
             startedAt: now - raw.connectedSec * 1000,
             lastSeenAt: now,
             connectedSec: raw.connectedSec,
@@ -269,7 +272,7 @@ class ListenerTracker {
             session.connectedSec,
           ) as { id: number };
           session.rowId = row.id;
-          posthog.capture('listener_session_started', session.listenerHash, this.properties(session, station, stream), {
+          posthog.capture(station, 'listener_session_started', session.listenerHash, this.properties(session, station, stream), {
             ip: session.ip,
             time: new Date(session.startedAt),
           });
@@ -288,9 +291,12 @@ class ListenerTracker {
         const duration = session.connectedSec + halfInterval;
         const endedAt = Math.min(now, session.lastSeenAt + halfInterval * 1000);
         close.run(endedAt, session.lastSeenAt, duration, session.rowId);
-        const station = stations.find((s) => s.id === session.stationId);
-        const stream = station?.streams.find((s) => s.id === session.streamId);
+        // A station that was just switched off still reports its last listeners. A deleted one has nowhere to report to.
+        const station = allStations.find((s) => s.id === session.stationId);
+        if (!station) continue;
+        const stream = station.streams.find((s) => s.id === session.streamId);
         posthog.capture(
+          station,
           'listener_session_ended',
           session.listenerHash,
           { ...this.properties(session, station, stream), duration_seconds: duration },
@@ -328,34 +334,33 @@ class ListenerTracker {
       })();
     }
 
-    const snapshotEvery = settings.posthog.snapshotIntervalMin * 60_000;
-    if (snapshotEvery > 0 && now - this.lastSnapshotAt >= snapshotEvery) {
-      this.lastSnapshotAt = now;
-      for (const station of stations) {
-        const base = { station_id: station.id, station_slug: station.slug, station_name: station.name };
-        let total = 0;
-        let complete = true;
-        for (const stream of station.streams) {
-          if (!stream.enabled) continue;
-          if (!known(stream)) {
-            complete = false;
-            continue;
-          }
-          const listeners = counts.get(station.id)?.get(stream.id) ?? 0;
-          total += listeners;
-          posthog.capture('listeners_snapshot', `station:${station.slug}`, {
-            ...base,
-            scope: 'stream',
-            stream_id: stream.id,
-            stream_name: stream.name,
-            protocol: stream.output,
-            codec: stream.codec,
-            bitrate_kbps: stream.bitrate,
-            listeners,
-          });
+    for (const station of stations) {
+      const snapshotEvery = station.posthog.snapshotIntervalMin * 60_000;
+      if (snapshotEvery <= 0 || now - (this.lastSnapshotAt.get(station.id) ?? this.startedAt) < snapshotEvery) continue;
+      this.lastSnapshotAt.set(station.id, now);
+      const base = { station_id: station.id, station_slug: station.slug, station_name: station.name };
+      let total = 0;
+      let complete = true;
+      for (const stream of station.streams) {
+        if (!stream.enabled) continue;
+        if (!known(stream)) {
+          complete = false;
+          continue;
         }
-        if (complete) posthog.capture('listeners_snapshot', `station:${station.slug}`, { ...base, scope: 'station', listeners: total });
+        const listeners = counts.get(station.id)?.get(stream.id) ?? 0;
+        total += listeners;
+        posthog.capture(station, 'listeners_snapshot', `station:${station.slug}`, {
+          ...base,
+          scope: 'stream',
+          stream_id: stream.id,
+          stream_name: stream.name,
+          protocol: stream.output,
+          codec: stream.codec,
+          bitrate_kbps: stream.bitrate,
+          listeners,
+        });
       }
+      if (complete) posthog.capture(station, 'listeners_snapshot', `station:${station.slug}`, { ...base, scope: 'station', listeners: total });
     }
   }
 

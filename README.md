@@ -97,7 +97,7 @@ What a change costs:
 
 | Change | Effect |
 | --- | --- |
-| Silence settings, listener limits, choosing a source by hand, replacing the emergency file | Applied live. Nothing is interrupted. |
+| Silence settings, listener limits, PostHog settings, choosing a source by hand, replacing the emergency file | Applied live. Nothing is interrupted. |
 | Inputs, streams, station name | That station restarts, which takes a few seconds. Other stations are not touched. |
 
 During a restart, listeners on MP3 and AAC mounts stay connected: Icecast plays them a copy of the emergency file and moves them back when the station returns.
@@ -106,16 +106,18 @@ During a restart, listeners on MP3 and AAC mounts stay connected: Icecast plays 
 
 The controller asks Icecast and the HLS server who is listening, every 15 seconds by default. Statistics are kept off the audio path: if the controller is down, listeners notice nothing.
 
-Turn PostHog on under **Settings → Analytics**. These events are sent:
+PostHog is set per station: open a station and go to **Analytics**. Every station has its own host, project key and options, so each can send to its own PostHog project, or several can share one. A new station starts with PostHog off. These events are sent:
 
 | Event | When | Notable properties |
 | --- | --- | --- |
 | `listener_session_started` | A listener has stayed longer than the noise threshold (5 s) | `station_slug`, `stream_name`, `protocol` (`icecast` or `hls`), `codec`, `bitrate_kbps`, `player`, `user_agent`, `$referrer` |
 | `listener_session_ended` | The listener left | The same, plus `duration_seconds` |
 | `listeners_snapshot` | Every 5 minutes, per stream and per station | `scope` (`stream` or `station`), `listeners` |
-| `station_event` | Failover, input lost or back, silence, restart, station full | `type`, `level`, `message` |
+| `station_event` | Failover, input lost or back, silence, restart, station full. Also when the engine or Icecast goes down or comes back, once per PostHog project | `type`, `level`, `message` |
 
 Listeners are anonymous. Their id is a salted hash of address and player, and no person profiles are created. The address itself is only sent when "send IP" is on, so that PostHog can add country and city.
+
+PostHog used to be one setting for the whole installation. An update from such a version copies that setting to every station that exists, so nothing stops sending.
 
 Useful insights to build in PostHog: the average of `listeners` on `listeners_snapshot` over time (concurrent listeners), the sum of `duration_seconds` on `listener_session_ended` (listening hours), and unique users on `listener_session_started` broken down by `player`, `codec` or country.
 
