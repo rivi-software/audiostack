@@ -1,5 +1,6 @@
-# Checks every change: the server packages, the whole stack in Docker, and the
-# AudioStack Link client with its Windows installer.
+# Checks every change to AudioStack Link: the client and its Windows installer.
+# The server packages and the Docker images are checked on Depot CI, in
+# .depot/workflows/ci.yml: Depot CI has no Windows machines, this file does.
 #
 # The release workflow runs this same file before it publishes anything, so a
 # release holds exactly the files that were built and tested here.
@@ -30,68 +31,6 @@ env:
   CLIENT_VERSION: ${{ inputs.version || format('0.0.0-ci.{0}', github.run_number) }}
 
 jobs:
-  server:
-    name: Server packages
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-      - name: Type check
-        run: bun run typecheck
-      - name: Unit tests
-        run: bun test
-      - name: Build the dashboard
-        run: bun run build:web
-      - name: Check a generated station script with Liquidsoap
-        # The same Liquidsoap as in the engine image.
-        run: |
-          version="$(sed -n 's/^ARG LIQUIDSOAP_VERSION=//p' docker/engine/Dockerfile)"
-          bun scripts/dev-gen.ts
-          docker run --rm \
-            -v "$PWD/packages/engine/liq:/app/liq:ro" -v "$PWD/.dev:/work:ro" \
-            "ghcr.io/savonet/liquidsoap:v$version" --check /work/liq/station.liq
-
-  stack:
-    name: Whole stack in Docker
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - name: Write .env
-        # internal: certificates the proxy signs itself, as there is no DNS here.
-        run: scripts/setup.sh --stream-domain stream.audiostack.test --tls internal
-      - name: Build the images
-        run: docker compose build
-      - name: Start
-        run: docker compose up -d --wait --wait-timeout 180
-      - name: Smoke test, with a studio sending over SRT
-        run: |
-          # The studio: the ffmpeg of the server image, sending a tone.
-          cat > "$RUNNER_TEMP/studio.sh" <<'STUDIO'
-          #!/bin/sh
-          exec docker run --rm --network host --entrypoint ffmpeg audiostack/server:local \
-            -hide_banner -loglevel error -re \
-            -f lavfi -i "sine=frequency=440:sample_rate=48000,aformat=channel_layouts=stereo" \
-            -c:a libopus -b:a 192k -f mpegts "$1"
-          STUDIO
-          chmod +x "$RUNNER_TEMP/studio.sh"
-          # Listeners come in through the network card, as they do in production.
-          address="$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
-          scripts/smoke-test.sh \
-            --stream https://stream.audiostack.test \
-            --dashboard https://stream.audiostack.test:8443 \
-            --setup-code "$(sed -n 's/^SETUP_CODE=//p' .env)" \
-            --resolve-ip "$address" --insecure \
-            --srt-sender "$RUNNER_TEMP/studio.sh"
-      - name: Show what the services logged
-        if: failure()
-        run: |
-          docker compose ps -a
-          docker compose logs --no-color --tail 300
-
   client:
     name: AudioStack Link
     runs-on: ubuntu-latest

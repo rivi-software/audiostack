@@ -3,8 +3,9 @@
 #   git tag v1.2.0
 #   git push origin v1.2.0
 #
-# All of CI runs on the tagged commit first, with AudioStack Link built as
-# that version. The files CI built and tested then go into a GitHub release.
+# The AudioStack Link part of CI runs on the tagged commit first, with
+# AudioStack Link built as that version. (The images are built, tested and
+# tagged by Depot CI, in .depot/workflows/ci.yml.) The files CI built and tested then go into a GitHub release.
 # A tag with a suffix, such as v1.2.0-rc.1, gives a pre-release.
 name: Release
 
@@ -57,7 +58,7 @@ jobs:
 
           ## Server
 
-          The server is this repository at \`$TAG\`. On the server, run \`git fetch --tags && git checkout $TAG\` in the installation directory, then \`sudo docker compose up -d --build\`.
+          The server is this repository at \`$TAG\`. On the server, run \`git fetch --tags && git checkout $TAG\` in the installation directory, then \`sudo docker compose up -d --build\`. Servers that use the prebuilt images set \`AUDIOSTACK_VERSION=$TAG\` in \`.env\` and run \`sudo docker compose pull && sudo docker compose up -d\`; Depot CI pushes them under the tag \`$TAG\` once they pass the smoke test.
           NOTES
 
           if gh release view "$TAG" >/dev/null 2>&1; then
