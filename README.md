@@ -41,21 +41,31 @@ flowchart LR
 
 The engine and the controller are separate on purpose. Restarting or updating the dashboard never interrupts audio, and the engine starts its stations from its own saved state even when the controller is down.
 
-## Install on CentOS Stream 10
+## Install on Linux
 
-You need a server with a public address, a host name that points to it, and root access. The installer also fits RHEL, AlmaLinux and Rocky Linux 9 and 10.
+You need a Linux server with a public address, a host name that points to it, and root access. The installer works on:
+
+- Debian, Ubuntu and their derivatives (Linux Mint, Pop!_OS, Raspberry Pi OS, ...)
+- CentOS Stream, RHEL, AlmaLinux, Rocky Linux and Oracle Linux 9 and 10, and Fedora
+- Amazon Linux 2023
+- openSUSE Leap and Tumbleweed, and SLES
+- Arch Linux, Manjaro and EndeavourOS (this updates the whole system, as Arch does not support partial upgrades)
+- Alpine Linux
+
+On another distribution, install Docker Engine with the Compose plugin yourself and pass `--skip-docker`.
+
+Install git with your package manager (`apt-get install git`, `dnf install git`, `zypper install git`, `pacman -S git` or `apk add git`), then:
 
 ```bash
-sudo dnf install -y git
 sudo git clone https://github.com/rivi-software/audiostack.git /opt/audiostack
 cd /opt/audiostack
-sudo deploy/install-centos.sh --stream-domain stream.example.com
+sudo deploy/install.sh --stream-domain stream.example.com
 ```
 
 The installer:
 
-1. installs Docker Engine and the Compose plugin from Docker's repository,
-2. opens the ports in firewalld, if firewalld is running,
+1. installs Docker Engine with the Compose and Buildx plugins, from Docker's repository where Docker has one for your distribution, and from the distribution's own packages otherwise,
+2. opens the ports in firewalld or ufw, if one of them is running,
 3. raises the UDP buffer limits that SRT needs,
 4. writes `.env` with generated secrets,
 5. builds the images and starts everything.
@@ -178,7 +188,7 @@ The repository is a Bun workspace.
 | `packages/server` | The controller |
 | `packages/web` | The dashboard (React, Vite, Tailwind) |
 | `client` | AudioStack Link (Go), its Windows installer and its macOS app |
-| `docker`, `deploy`, `scripts` | Images, the CentOS installer, test and helper scripts |
+| `docker`, `deploy`, `scripts` | Images, the Linux installer, test and helper scripts |
 | `.github/workflows` | CI and the release, on GitHub Actions |
 
 ```bash
