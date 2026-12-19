@@ -6,7 +6,7 @@ A streaming stack for radio stations. Studios send audio over SRT; the server ke
 - Automatic failover: when a studio goes silent or its connection drops, the next input takes over, and after that an emergency file.
 - Icecast streams in MP3, AAC-LC, HE-AAC v1/v2, Opus, Ogg Vorbis and FLAC. HLS in AAC, HE-AAC, MP3 and FLAC, as one adaptive playlist per station.
 - HTTPS everywhere, with certificates that renew by themselves.
-- A Windows program for the studio PC, [AudioStack Link](client/README.md), that sends a sound card to the server.
+- A Windows program for the studio PC, [AudioStack Link](client/README.md), that sends a sound card to the server. It comes as one installer.
 
 It plays no music of its own. The only file it plays is the emergency file.
 
@@ -163,8 +163,9 @@ The repository is a Bun workspace.
 | `packages/engine` | The engine agent, and `liq/lib.liq`, the Liquidsoap library every station script includes |
 | `packages/server` | The controller |
 | `packages/web` | The dashboard (React, Vite, Tailwind) |
-| `client` | AudioStack Link for Windows (Go) |
+| `client` | AudioStack Link for Windows (Go), and its installer |
 | `docker`, `deploy`, `scripts` | Images, the CentOS installer, test and helper scripts |
+| `.github/workflows` | CI and the release, on GitHub Actions |
 
 ```bash
 bun install
@@ -177,9 +178,47 @@ cd packages/web && bun run mock # a mock API, to work on the dashboard alone
 
 `docker-compose.yml` needs Docker on Linux. It does not run under Apple's `container` tool, which cannot share a volume between two containers.
 
+## CI and releases
+
+GitHub Actions runs [ci.yml](.github/workflows/ci.yml) on every pull request and on every push to `main`. It has four jobs:
+
+| Job | What it does |
+| --- | --- |
+| Server packages | Type check, unit tests, dashboard build, and a generated station script checked by the Liquidsoap of the engine image. |
+| Whole stack in Docker | Builds the four images, starts them with `docker compose`, and runs [scripts/smoke-test.sh](scripts/smoke-test.sh) against them, with an ffmpeg sending over SRT as the studio. |
+| AudioStack Link | `gofmt`, `go vet` for Windows, Linux and macOS, unit tests, the client's end-to-end test, and all release files: the Windows installer and the programs for Linux and macOS. |
+| AudioStack Link on Windows | Unit tests on Windows. Then the installer, for real: install, stream a test tone with the installed ffmpeg, set up the service, update while it runs, uninstall. |
+
+Every run keeps the release files it built for 14 days, as the artifact `audiostack-link` on the page of that run. That is how you get an installer of a branch to try out.
+
+### Making a release
+
+```bash
+git tag v1.2.0
+git push origin v1.2.0
+```
+
+The tag starts [release.yml](.github/workflows/release.yml). It runs all of CI on that commit, with AudioStack Link built as version 1.2.0. When everything passed, it creates the GitHub release `v1.2.0` and attaches the files CI built and tested:
+
+| File | For |
+| --- | --- |
+| `AudioStack-Link-Setup-1.2.0.exe` | Windows 10 and 11, 64-bit. One installer: the program and its ffmpeg. |
+| `audiostack-link-1.2.0-linux-amd64.tar.gz`, `…-linux-arm64.tar.gz` | Linux, command line only |
+| `audiostack-link-1.2.0-macos-arm64.tar.gz`, `…-macos-amd64.tar.gz` | macOS, command line only |
+| `SHA256SUMS.txt` | Checksums of the files above |
+
+A tag with a suffix, such as `v1.2.0-rc.1`, gives a pre-release. If a run fails halfway, start it again from the Actions page: it adds to the release that is there.
+
+Good to know:
+
+- The release does not touch a running server. Update a server as before: copy the code and run `sudo docker compose up -d --build`.
+- The installer is not signed, so Windows shows a warning before it starts. Signing needs a code signing certificate.
+- While this repository is private, only people with access to it can download from the releases page.
+- The ffmpeg inside the installer is fixed in [client/installer/ffmpeg.env](client/installer/ffmpeg.env). A new ffmpeg is a change to that file.
+
 ## Known limits
 
-- **Windows client**: the streaming core is tested against this server. The Windows-only parts (tray icon, Windows service, the device list) compile but have not been run on a Windows PC yet.
+- **Windows client**: the streaming core is tested against this server. CI installs the program on Windows Server and streams a test tone there, as a program and as a service. That machine has no sound cards and nobody looking at it: the tray icon and real sound cards have not been tried yet.
 - **Restarts without disconnecting listeners** cover MP3 and AAC mounts. Listeners on Opus, Vorbis and FLAC mounts, and HLS players, are interrupted for the few seconds a station restart takes.
 - **Icecast configuration reloads** make Icecast refuse new connections for an instant. The proxy retries, so listeners who come through it do not notice. A player that connects straight to port 8000 at that moment has to retry.
 - **Port 8000** is closed to the outside by default. If you open it (`ICECAST_BIND=0.0.0.0`), listeners who use it over IPv6 are logged with an internal address.
