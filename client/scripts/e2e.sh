@@ -153,6 +153,9 @@ for preset in "aac aac 256" "mp2 mp2 384" "pcm s302m 1536" "opus opus 128"; do
 done
 
 step "Input processing applies without reconnecting"
+# The listener of the step before has just left. Let the program notice
+# that first, or its reconnect would be blamed on the gain change.
+wait_for "notices that the last listener left" 20 '.status.state != "streaming"'
 listen 8 "$WORK/gain.ts"
 wait_for "streaming" 25 '.status.state == "streaming"'
 BEFORE="$(state '.status.reconnects')"
