@@ -235,7 +235,7 @@ The SRT input chain in `lib.liq` (buffer trimming and the clock-drift controller
 
 ## Contributing
 
-Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up, test and submit a change. To report a security problem, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
+Bug reports and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up, test and submit a change. Contributors sign the [Contributor License Agreement](CLA.md) once, on their first pull request. To report a security problem, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 
 ## License
 
