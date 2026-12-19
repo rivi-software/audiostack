@@ -57,7 +57,7 @@ jobs:
 
           ## Server
 
-          The server is this repository at \`$TAG\`. Copy it to the server and run \`sudo docker compose up -d --build\`.
+          The server is this repository at \`$TAG\`. On the server, run \`git fetch --tags && git checkout $TAG\` in the installation directory, then \`sudo docker compose up -d --build\`.
           NOTES
 
           if gh release view "$TAG" >/dev/null 2>&1; then

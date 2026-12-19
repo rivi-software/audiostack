@@ -26,7 +26,7 @@ if ! command -v go >/dev/null 2>&1; then
   fi
   echo "No local Go, building in a ${GO_IMAGE} container."
   exec docker run --rm \
-    -v "$PWD":/src -w /src \
+    -v "$PWD/..":/src -w /src/client \
     -e VERSION="$VERSION" -e TARGETS="$TARGETS" \
     -e GOFLAGS=-buildvcs=false \
     "$GO_IMAGE" ./build.sh
@@ -56,7 +56,10 @@ done
 # with it.
 go mod download
 {
-  echo "AudioStack Link includes the following open source software."
+  printf 'AudioStack Link\n'
+  printf '================================================================\n\n'
+  cat ../LICENSE
+  printf '\n\nAudioStack Link includes the following open source software.\n'
   go list -m -f '{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}' all | while read -r module version dir; do
     [ -n "$dir" ] || continue
     for file in "$dir"/LICENSE*; do
