@@ -250,7 +250,7 @@
 
     const modes = { tray: "tray program", service: "Windows service", console: "console" };
     $("#meta").textContent = "v" + state.version + " · " + (modes[state.mode] || state.mode);
-    $("#foot").textContent = "Settings file: " + state.configPath + (ff.version ? "   ·   ffmpeg " + ff.version : "");
+    $("#foot-info").textContent = "Settings file: " + state.configPath + (ff.version ? "   ·   ffmpeg " + ff.version : "");
   }
 
   function applyState(next, refill) {

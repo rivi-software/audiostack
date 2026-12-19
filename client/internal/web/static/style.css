@@ -136,6 +136,7 @@ input:focus-visible, select:focus-visible, .btn:focus-visible, .log:focus-visibl
 .log .ff { color: #7d8794; }
 
 .foot { color: var(--muted); font-size: 11.5px; margin-top: 14px; text-align: center; word-break: break-all; }
+.foot-brand { margin-top: 4px; }
 
 @media (max-width: 560px) {
   .grid { grid-template-columns: 1fr; }
