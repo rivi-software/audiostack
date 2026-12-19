@@ -1,0 +1,12 @@
+{
+  "signatures": [
+    {
+      "login": "rikvisser-dev",
+      "id": 102914580,
+      "cla_version": "1.0",
+      "signed_at": "2026-12-19T21:37:56Z",
+      "comment_url": "https://github.com/rivi-software/audiostack/pull/12#issuecomment-7875149840",
+      "pull_request": 12
+    }
+  ]
+}
