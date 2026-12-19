@@ -133,7 +133,7 @@ func missingHelp() string {
 
 func fetchHelp() string {
 	if runtime.GOOS == "windows" {
-		return "Run the AudioStack Link installer again, or put an ffmpeg.exe with SRT support in the same folder as audiostack-link.exe."
+		return "Run fetch-ffmpeg.ps1 (it comes with this program), or put an ffmpeg.exe with SRT support in the same folder as audiostack-link.exe."
 	}
 	return "Install an ffmpeg that includes libsrt."
 }
@@ -270,7 +270,7 @@ func Explain(lines []string, cfg config.Config) (Cause, string) {
 	case seen("protocol not found"):
 		return CauseSetup, "This ffmpeg cannot do SRT. " + fetchHelp()
 	case seen("unknown encoder", "encoder not found"):
-		return CauseSetup, fmt.Sprintf("This ffmpeg has no encoder for the %s preset. Pick another codec, or use the ffmpeg that the AudioStack Link installer brings.", cfg.Codec)
+		return CauseSetup, fmt.Sprintf("This ffmpeg has no encoder for the %s preset. Pick another codec, or use the ffmpeg that fetch-ffmpeg.ps1 downloads.", cfg.Codec)
 	case seen("could not find audio only device", "could not find audio device", "could not enumerate audio only devices"):
 		return CauseDevice, "The audio device was not found. Check that it is plugged in, then pick it again."
 	case seen("could not set audio options", "could not open audio device", "cannot open audio device", "error opening input"):

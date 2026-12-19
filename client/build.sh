@@ -7,14 +7,10 @@
 #
 # Uses a local Go when there is one, and a golang container otherwise.
 # No C compiler is needed: the program is pure Go.
-#
-# This gives the bare program. installer/build.sh turns it into the Windows
-# installer, and release.sh builds everything a release holds.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 VERSION="${VERSION:-0.1.0}"
-VERSION="${VERSION#v}"
 TARGETS="${TARGETS:-windows/amd64}"
 GO_IMAGE="${GO_IMAGE:-golang:1.27}"
 OUT=dist
@@ -52,26 +48,10 @@ for target in $TARGETS; do
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "$flags" -o "$OUT/$name" .
 done
 
-# The licences of the Go packages inside the program. They ask to be passed on
-# with it.
-go mod download
-{
-  echo "AudioStack Link includes the following open source software."
-  go list -m -f '{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}' all | while read -r module version dir; do
-    [ -n "$dir" ] || continue
-    for file in "$dir"/LICENSE*; do
-      [ -f "$file" ] || continue
-      printf '\n\n================================================================\n'
-      printf '%s %s\n' "$module" "$version"
-      printf '================================================================\n\n'
-      cat "$file"
-    done
-  done
-} > "$OUT/LICENSES.txt"
-
-# For a Windows PC without the installer: the script that fetches ffmpeg.
+# What a studio PC needs, side by side.
 cp scripts/fetch-ffmpeg.ps1 "$OUT/"
 cp README.md "$OUT/README.md"
 
 echo
-echo "Done. For Windows, make the installer next: installer/build.sh"
+echo "Done. Copy the dist folder to the studio PC, run fetch-ffmpeg.ps1 there once,"
+echo "then start audiostack-link.exe."

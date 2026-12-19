@@ -1,38 +1,9 @@
 package icon
 
 import (
-	"bytes"
 	"encoding/binary"
-	"flag"
-	"os"
-	"path/filepath"
 	"testing"
 )
-
-var update = flag.Bool("update", false, "write installer/audiostack-link.ico again")
-
-// The Windows installer and the Start menu shortcut need the icon as a file.
-// That file is kept in the repository, so building the installer needs no Go.
-// This test keeps it the same as the icon the program draws.
-//
-//	go test ./internal/icon -update
-func TestInstallerIcon(t *testing.T) {
-	path := filepath.Join("..", "..", "installer", "audiostack-link.ico")
-	want := ICO(OK)
-	if *update {
-		if err := os.WriteFile(path, want, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	got, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("%v (create it with: go test ./internal/icon -update)", err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Errorf("%s differs from the icon the program draws. Update it with: go test ./internal/icon -update", path)
-	}
-}
 
 func TestICOStructure(t *testing.T) {
 	data := ICO(OK)
