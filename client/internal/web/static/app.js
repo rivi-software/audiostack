@@ -111,7 +111,9 @@
       btn.disabled = !state.ready;
     }
 
-    if (st.state !== "streaming") setLevels(null);
+    if (st.state === "stopped") setLevels(null);
+    renderHealth();
+    renderRecording();
   }
 
   function lowerFirst(s) { return s ? s.charAt(0).toLowerCase() + s.slice(1) : s; }
@@ -141,6 +143,185 @@
       show($("#silence"), "");
     }
   }
+
+  // ---------- connection health ----------
+
+  const qualityWords = { good: "Good", unsteady: "Unsteady", poor: "Poor" };
+  const qualityHints = {
+    unsteady: "The line had trouble in the last 10 minutes. If it keeps happening, raise the latency.",
+    poor: "The line is struggling. Raise the latency (for example to 800 ms), choose a lower bitrate, or have the internet line checked for packet loss.",
+  };
+
+  function bytes(n) {
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + " GB";
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + " MB";
+    if (n >= 1e3) return Math.round(n / 1e3) + " kB";
+    return n + " B";
+  }
+
+  function ms(n) {
+    if (n <= 0) return "none";
+    return n < 1000 ? n + " ms" : (n / 1000).toFixed(1) + " s";
+  }
+
+  function clock(t) {
+    return new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function renderHealth() {
+    const card = $("#health-card");
+    if (!state || !state.running) { card.hidden = true; return; }
+    card.hidden = false;
+    const st = state.status;
+    const h = st.health || {};
+    const pill = $("#quality");
+    pill.dataset.quality = h.quality || "";
+    pill.textContent = qualityWords[h.quality] || "-";
+    show($("#quality-hint"), qualityHints[h.quality] || "");
+
+    const live = st.state === "streaming";
+    $("#h-rate").textContent = live && h.sendKbps ? h.sendKbps + " kbit/s" : "-";
+    $("#h-onair").textContent = h.runningMs > 0 ? Math.min(100, (100 * h.onAirMs) / h.runningMs).toFixed(1) + " %" : "-";
+    $("#h-dropped").textContent = ms(h.droppedMs || 0) + (h.drops > 1 ? " in " + h.drops + " gaps" : "");
+    $("#h-sent").textContent = bytes(h.sentBytes || 0);
+
+    drawGraph(h.rates || [], st.bitrateKbps);
+
+    const list = $("#h-events");
+    list.textContent = "";
+    (h.events || []).forEach((ev) => {
+      const li = document.createElement("li");
+      const t = document.createElement("span");
+      t.className = "t";
+      t.textContent = clock(ev.at);
+      const k = document.createElement("span");
+      k.className = "k " + ev.kind;
+      const x = document.createElement("span");
+      x.textContent = ev.text;
+      li.append(t, k, x);
+      list.appendChild(li);
+    });
+  }
+
+  // drawGraph shows the send rate of the last two minutes, one bar per
+  // second, against the bitrate that was chosen.
+  function drawGraph(rates, expected) {
+    const canvas = $("#h-graph");
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const slots = 120;
+    const top = Math.max(expected * 1.5, ...rates, 1);
+    const bw = w / slots;
+    const y = (v) => h - 4 - (v / top) * (h - 8);
+    const css = getComputedStyle(document.documentElement);
+    rates.forEach((v, i) => {
+      const x = (slots - rates.length + i) * bw;
+      const low = expected && v < expected * 0.8;
+      ctx.fillStyle = low ? css.getPropertyValue("--warn") : css.getPropertyValue("--accent");
+      ctx.fillRect(x + 0.5, y(v), Math.max(1, bw - 1), h - 4 - y(v));
+    });
+    if (expected) {
+      ctx.strokeStyle = "rgba(230,233,238,0.35)";
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, Math.round(y(expected)) + 0.5);
+      ctx.lineTo(w, Math.round(y(expected)) + 0.5);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      $("#h-graph-note").textContent = "dashed: " + expected + " kbit/s chosen";
+    }
+  }
+
+  // ---------- recording ----------
+
+  function renderRecording() {
+    if (!state) return;
+    const r = state.status.recording || {};
+    const c = state.config;
+    const dot = $("#rec-dot");
+    dot.className = "rec-dot";
+    let line;
+    if (!c.recordEnabled) {
+      line = "Off.";
+    } else if (!state.running) {
+      line = "Starts together with the stream.";
+    } else if (r.error) {
+      dot.classList.add("warn");
+      line = r.error;
+    } else if (r.active) {
+      dot.classList.add("on");
+      line = "Recording" + (r.file ? " to " + r.file : "") + (r.freeBytes > 0 ? "  ·  " + bytes(r.freeBytes) + " free" : "");
+    } else {
+      line = "Waiting for audio from the device.";
+    }
+    $("#rec-line").textContent = line;
+    $("#open-rec").hidden = !state.canOpen;
+  }
+
+  $("#open-rec").addEventListener("click", async () => {
+    try {
+      await api("POST", "/api/recordings/open");
+      show($("#rec-msg"), "");
+    } catch (err) {
+      show($("#rec-msg"), err.message, "err");
+    }
+  });
+
+  // ---------- input processing ----------
+  // These apply at once, without the Save button: they are adjusted while
+  // watching the meters.
+
+  const gain = $("#gain"), channels = $("#channels"), limiter = $("#limiter");
+  let processingTimer = 0;
+
+  function fillProcessing() {
+    gain.min = state.minGainDb;
+    gain.max = state.maxGainDb;
+    gain.value = state.config.inputGainDb;
+    channels.value = state.config.channels || "stereo";
+    limiter.checked = !!state.config.limiter;
+    showGain();
+  }
+
+  function showGain() {
+    const v = parseFloat(gain.value) || 0;
+    $("#gain-out").textContent = (v > 0 ? "+" : "") + v.toFixed(1) + " dB";
+  }
+
+  async function saveProcessing() {
+    clearTimeout(processingTimer);
+    try {
+      const next = await api("PUT", "/api/config", {
+        inputGainDb: parseFloat(gain.value) || 0,
+        channels: channels.value,
+        limiter: limiter.checked,
+      });
+      state.config.inputGainDb = next.config.inputGainDb;
+      state.config.channels = next.config.channels;
+      state.config.limiter = next.config.limiter;
+      show($("#processing-msg"), "");
+    } catch (err) {
+      show($("#processing-msg"), err.message, "err");
+    }
+  }
+
+  [gain, channels, limiter].forEach((el) => {
+    // Not part of the form that the Save button saves.
+    el.addEventListener("input", (ev) => {
+      ev.stopPropagation();
+      if (el === gain) {
+        showGain();
+        clearTimeout(processingTimer);
+        processingTimer = setTimeout(saveProcessing, 150);
+      }
+    });
+    el.addEventListener("change", saveProcessing);
+  });
 
   // ---------- meters ----------
 
@@ -237,6 +418,20 @@
     field("autoStart").checked = !!c.autoStart;
     field("silenceSeconds").value = c.silenceSeconds;
     field("silenceThresholdDb").value = c.silenceThresholdDb;
+    field("recordEnabled").checked = !!c.recordEnabled;
+    field("recordDir").value = c.recordDir || "";
+    field("recordDir").placeholder = state.defaultRecordDir;
+    field("recordFormat").value = c.recordFormat;
+    const seg = field("recordSegmentMinutes");
+    if (![...seg.options].some((o) => o.value === String(c.recordSegmentMinutes))) {
+      const opt = document.createElement("option");
+      opt.value = String(c.recordSegmentMinutes);
+      opt.textContent = c.recordSegmentMinutes + " minutes";
+      seg.appendChild(opt);
+    }
+    seg.value = String(c.recordSegmentMinutes);
+    field("recordKeepDays").value = c.recordKeepDays;
+    fillProcessing();
     dirty = false;
   }
 
@@ -248,7 +443,10 @@
     const ff = state.ffmpeg;
     show($("#ffmpeg-problem"), ff.problem || "");
 
-    const modes = { tray: "tray program", service: "Windows service", console: "console" };
+    $("#startwithos-label").textContent = state.os === "darwin"
+      ? "Open this program when I log in to the Mac"
+      : "Start this program when I sign in to Windows";
+    const modes = { tray: state.os === "darwin" ? "menu bar app" : "tray program", service: "Windows service", console: "console" };
     $("#meta").textContent = "v" + state.version + " · " + (modes[state.mode] || state.mode);
     $("#foot-info").textContent = "Settings file: " + state.configPath + (ff.version ? "   ·   ffmpeg " + ff.version : "");
   }
@@ -278,21 +476,34 @@
       autoStart: field("autoStart").checked,
       silenceSeconds: parseInt(field("silenceSeconds").value, 10) || 0,
       silenceThresholdDb: parseFloat(field("silenceThresholdDb").value) || -50,
+      recordEnabled: field("recordEnabled").checked,
+      recordDir: field("recordDir").value.trim(),
+      recordFormat: field("recordFormat").value,
+      recordSegmentMinutes: parseInt(field("recordSegmentMinutes").value, 10) || 60,
+      recordKeepDays: Math.max(0, parseInt(field("recordKeepDays").value, 10) || 0),
     };
     if (dev) body.deviceName = dev.name;
     if (field("passphrase").value) body.passphrase = field("passphrase").value;
     const msg = $("#save-msg");
     $("#save").disabled = true;
     try {
-      const wasRunning = state.running;
-      applyState(await api("PUT", "/api/config", body), true);
-      show(msg, wasRunning ? "Saved. Reconnecting with the new settings." : "Saved.", "ok");
+      const next = await api("PUT", "/api/config", body);
+      applyState(next, true);
+      show(msg, changeWords[next.change] || "Saved.", "ok");
     } catch (err) {
       show(msg, err.message, "err");
     } finally {
       $("#save").disabled = false;
     }
   });
+
+  // What a save did to a running stream, see engine.Change.
+  const changeWords = {
+    live: "Saved.",
+    recorder: "Saved. The recording continues in a new file.",
+    reconnect: "Saved. The stream reconnects with the new settings; the recording goes on.",
+    restart: "Saved. Starting again with the new settings.",
+  };
 
   async function doImport(text) {
     const msg = $("#import-msg");
@@ -394,7 +605,7 @@
       renderStatus();
     });
     events.addEventListener("levels", (ev) => {
-      if (state && state.status.state === "streaming") setLevels(JSON.parse(ev.data));
+      if (state && state.status.state !== "stopped") setLevels(JSON.parse(ev.data));
     });
     events.addEventListener("log", (ev) => appendLog(JSON.parse(ev.data)));
     events.addEventListener("error", () => {
@@ -411,6 +622,8 @@
     // Levels stopped arriving: do not leave a frozen meter on screen.
     if (levelsAt && performance.now() - levelsAt > 1500) setLevels(null);
   }, 1000);
+
+  window.addEventListener("resize", () => renderHealth());
 
   async function start() {
     try {

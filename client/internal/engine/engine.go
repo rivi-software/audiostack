@@ -1,12 +1,13 @@
-// Package engine keeps one ffmpeg process alive that captures the audio
-// device and sends it to the server, and reports what it is doing.
+// Package engine captures the audio device, sends it to the server and
+// records it, keeps all of that running, and reports what it is doing.
+//
+// Three ffmpeg processes do the audio work (see package ffmpeg): capture,
+// send and record. This package runs and watches them, and moves the audio
+// from the first to the other two, processing and metering it on the way.
 package engine
 
 import (
-	"bytes"
 	"context"
-	"io"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,10 +15,10 @@ import (
 
 	"audiostack-link/internal/config"
 	"audiostack-link/internal/devices"
+	"audiostack-link/internal/dsp"
 	"audiostack-link/internal/ffmpeg"
 	"audiostack-link/internal/logbuf"
 	"audiostack-link/internal/meter"
-	"audiostack-link/internal/procutil"
 )
 
 // State is what the client is doing right now.
@@ -47,6 +48,19 @@ type Status struct {
 	DeviceName     string       `json:"deviceName"`
 	Codec          string       `json:"codec"`
 	BitrateKbps    int          `json:"bitrateKbps"`
+	Health         Health       `json:"health"`
+	Recording      RecordStatus `json:"recording"`
+}
+
+// RecordStatus says what the safety recording is doing.
+type RecordStatus struct {
+	Enabled   bool       `json:"enabled"`
+	Active    bool       `json:"active"` // a file is being written
+	Dir       string     `json:"dir"`
+	File      string     `json:"file"` // name of the file being written
+	Since     *time.Time `json:"since"`
+	Error     string     `json:"error"`
+	FreeBytes int64      `json:"freeBytes"` // on the disk of Dir, -1 when unknown
 }
 
 // Event is sent to subscribers. Exactly one field is set.
@@ -57,13 +71,16 @@ type Event struct {
 
 // Timing. Variables so tests can shorten them.
 var (
-	BackoffMin       = 1 * time.Second
-	BackoffMax       = 10 * time.Second
-	StableAfter      = 10 * time.Second // a connection that lasted this long resets the backoff
-	ConnectWatchdog  = 25 * time.Second // ffmpeg must deliver audio within this time
-	StreamWatchdog   = 8 * time.Second  // and never pause longer than this
-	stopGrace        = 1500 * time.Millisecond
-	meterWindowFrame = ffmpeg.MeterSampleRate / 20 // 20 level readings per second
+	BackoffMin      = 1 * time.Second
+	BackoffMax      = 10 * time.Second
+	StableAfter     = 10 * time.Second // a run that lasted this long resets the backoff
+	ConnectWatchdog = 25 * time.Second // the sender must be through within this time
+	StallWatchdog   = 8 * time.Second  // and never send nothing for longer than this
+	CaptureWatchdog = 15 * time.Second // the device must deliver audio within this time
+	StreamWatchdog  = 8 * time.Second  // and never pause longer than this
+	stopGrace       = 1500 * time.Millisecond
+	// 20 level readings per second.
+	meterWindowFrame = ffmpeg.PCMSampleRate / 20
 )
 
 // Engine supervises ffmpeg. All methods are safe for concurrent use.
@@ -71,7 +88,7 @@ type Engine struct {
 	log       *logbuf.Ring
 	getConfig func() config.Config
 
-	ctl    sync.Mutex // serialises Start, Stop and Restart
+	ctl    sync.Mutex // serialises Start, Stop and reconfiguring
 	cancel context.CancelFunc
 	done   chan struct{}
 
@@ -80,14 +97,17 @@ type Engine struct {
 	ff     ffmpeg.Info
 	subs   map[chan Event]bool // value: the subscriber wants level readings too
 	lastOK time.Time           // last time the input was above the silence threshold
+	sess   *session            // nil while stopped or parked
+
+	health healthTracker
 
 	// OnDeviceMoved is called when the saved device was found again under a
 	// new id, so the caller can save it. Set it before Start.
 	OnDeviceMoved func(d devices.Device)
 }
 
-// New makes a stopped engine. getConfig is called at every (re)connect, so a
-// saved change is picked up without restarting the program.
+// New makes a stopped engine. getConfig is called whenever the engine needs
+// the settings, so a saved change is picked up without restarting the program.
 func New(log *logbuf.Ring, ff ffmpeg.Info, getConfig func() config.Config) *Engine {
 	e := &Engine{
 		log:       log,
@@ -111,7 +131,13 @@ func (e *Engine) FFmpeg() ffmpeg.Info {
 func (e *Engine) Status() Status {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.st
+	return e.snapshotLocked()
+}
+
+func (e *Engine) snapshotLocked() Status {
+	st := e.st
+	st.Health = e.health.snapshot(time.Now())
+	return st
 }
 
 // Running reports whether the engine was started and not stopped since. It
@@ -124,9 +150,9 @@ func (e *Engine) Running() bool {
 }
 
 // Subscribe returns a channel of status changes and, when levels is true, of
-// level readings (twenty per second while streaming). A slow reader misses
-// events instead of slowing the audio path down. Call the returned function
-// to unsubscribe.
+// level readings (twenty per second while the device delivers audio). A
+// slow reader misses events instead of slowing the audio path down. Call the
+// returned function to unsubscribe.
 func (e *Engine) Subscribe(levels bool) (<-chan Event, func()) {
 	ch := make(chan Event, 64)
 	e.mu.Lock()
@@ -156,10 +182,14 @@ func (e *Engine) publish(ev Event) {
 func (e *Engine) update(fn func(st *Status)) {
 	e.mu.Lock()
 	fn(&e.st)
-	snap := e.st
+	snap := e.snapshotLocked()
 	e.publish(Event{Status: &snap})
 	e.mu.Unlock()
 }
+
+// publishStatus tells subscribers about a change that is not in e.st, such
+// as new health figures.
+func (e *Engine) publishStatus() { e.update(func(*Status) {}) }
 
 func (e *Engine) setState(s State) {
 	e.update(func(st *Status) {
@@ -172,6 +202,8 @@ func (e *Engine) setState(s State) {
 			st.ConnectedSince = nil
 			st.Silent = false
 			st.SilentSince = nil
+		}
+		if s == StateStopped {
 			st.Levels = meter.Silent
 		}
 	})
@@ -185,6 +217,10 @@ func (e *Engine) setError(msg string) {
 	})
 }
 
+func (e *Engine) setRecording(fn func(r *RecordStatus)) {
+	e.update(func(st *Status) { fn(&st.Recording) })
+}
+
 // describe copies the user-visible parts of the config into the status.
 func (e *Engine) describe(cfg config.Config) {
 	e.update(func(st *Status) {
@@ -196,6 +232,8 @@ func (e *Engine) describe(cfg config.Config) {
 		if cfg.Device == config.DeviceTestTone {
 			st.DeviceName = devices.TestTone.Name
 		}
+		st.Recording.Enabled = cfg.RecordEnabled
+		st.Recording.Dir = cfg.RecordingDir()
 	})
 }
 
@@ -208,12 +246,17 @@ func (e *Engine) ConfigChanged() { e.describe(e.getConfig()) }
 func (e *Engine) Start() {
 	e.ctl.Lock()
 	defer e.ctl.Unlock()
+	e.startLocked()
+}
+
+func (e *Engine) startLocked() {
 	if e.cancel != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	e.cancel = cancel
 	e.done = make(chan struct{})
+	e.health.reset(time.Now())
 	e.update(func(st *Status) {
 		st.Reconnects = 0
 		st.LastError = ""
@@ -236,20 +279,110 @@ func (e *Engine) stopLocked() {
 	e.cancel()
 	<-e.done
 	e.cancel, e.done = nil, nil
+	e.health.stop(time.Now())
+	e.publishStatus()
 }
 
-// Restart applies a changed config to a running engine. A stopped engine
-// stays stopped.
+// Restart stops and starts a running engine. A stopped engine stays stopped.
 func (e *Engine) Restart() {
 	e.ctl.Lock()
-	running := e.cancel != nil
-	e.stopLocked()
-	e.ctl.Unlock()
-	if running {
-		e.Start()
+	defer e.ctl.Unlock()
+	if e.cancel != nil {
+		e.stopLocked()
+		e.startLocked()
 	} else {
-		e.ConfigChanged()
+		e.describe(e.getConfig())
 	}
+}
+
+// Change says what a saved setting does to a running engine.
+type Change string
+
+const (
+	ChangeNone      Change = ""          // the engine is stopped
+	ChangeLive      Change = "live"      // applied at once, nothing interrupted
+	ChangeRecorder  Change = "recorder"  // the recording starts a new file; the stream goes on
+	ChangeReconnect Change = "reconnect" // the stream reconnects; the recording goes on
+	ChangeRestart   Change = "restart"   // everything starts again
+)
+
+func captureKey(c config.Config) string { return c.Device }
+
+func sendKey(c config.Config) string {
+	return strings.Join([]string{c.Host, strconv.Itoa(c.Port), c.Passphrase, strconv.Itoa(c.LatencyMs),
+		c.StreamID, c.Codec, strconv.Itoa(c.BitrateKbps)}, "\x00")
+}
+
+// The number of days to keep is read when old files are cleaned up, so it
+// is not part of this.
+func recordKey(c config.Config) string {
+	if !c.RecordEnabled {
+		return "off"
+	}
+	return strings.Join([]string{c.RecordingDir(), c.RecordFormat, strconv.Itoa(c.RecordSegmentMinutes)}, "\x00")
+}
+
+// planLocked works out what cfg changes. e.ctl must be held.
+func (e *Engine) planLocked(cfg config.Config) Change {
+	if e.cancel == nil {
+		return ChangeNone
+	}
+	e.mu.Lock()
+	s := e.sess
+	e.mu.Unlock()
+	if s == nil || cfg.Validate() != nil {
+		return ChangeRestart
+	}
+	capCfg, sendCfg, recCfg := s.configs()
+	switch {
+	case captureKey(cfg) != captureKey(capCfg):
+		return ChangeRestart
+	case sendKey(cfg) != sendKey(sendCfg):
+		return ChangeReconnect
+	case recordKey(cfg) != recordKey(recCfg):
+		return ChangeRecorder
+	}
+	return ChangeLive
+}
+
+// Reconfigure makes the saved settings take effect, and interrupts as
+// little as it can: input processing applies at once, a new server or codec
+// only reconnects the stream, new recording settings only start a new
+// recording. It returns what it does; the work happens in the background.
+func (e *Engine) Reconfigure() Change {
+	e.ctl.Lock()
+	change := e.planLocked(e.getConfig())
+	e.ctl.Unlock()
+	go e.apply()
+	return change
+}
+
+// apply does what Reconfigure planned, with the settings saved by then.
+func (e *Engine) apply() {
+	e.ctl.Lock()
+	defer e.ctl.Unlock()
+	cfg := e.getConfig()
+	switch e.planLocked(cfg) {
+	case ChangeNone:
+		e.describe(cfg)
+		return
+	case ChangeRestart:
+		e.stopLocked()
+		e.startLocked()
+		return
+	}
+	e.mu.Lock()
+	s := e.sess
+	e.mu.Unlock()
+	s.proc.Set(dsp.FromConfig(cfg))
+	_, sendCfg, recCfg := s.configs()
+	if sendKey(cfg) != sendKey(sendCfg) {
+		s.restartSender(cfg)
+	}
+	if recordKey(cfg) != recordKey(recCfg) {
+		s.restartRecorder(cfg)
+	}
+	e.describe(cfg)
 }
 
 // ParkRetry is how often a blocked start (no ffmpeg, incomplete settings) is
@@ -274,17 +407,9 @@ func (e *Engine) loop(ctx context.Context, done chan struct{}) {
 			e.setError(msg)
 		}
 		e.setState(StateError)
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(ParkRetry):
-			return true
-		}
+		return waitOrDone(ctx, ParkRetry)
 	}
 
-	backoff := BackoffMin
-	attempt := 0
-	lastCause := ffmpeg.CauseOther
 	for ctx.Err() == nil {
 		cfg := e.getConfig()
 		e.describe(cfg)
@@ -311,52 +436,76 @@ func (e *Engine) loop(ctx context.Context, done chan struct{}) {
 				continue
 			}
 		}
-		if lastCause == ffmpeg.CauseDevice {
-			cfg = e.relocateDevice(ctx, ff.Path, cfg)
-			if ctx.Err() != nil {
-				return
-			}
+		if parked != "" {
+			parked = ""
+			e.update(func(st *Status) { st.LastError, st.LastErrorAt = "", nil })
 		}
-		args, err := ffmpeg.BuildArgs(cfg)
-		if err != nil {
-			if !park(capitalize(err.Error()) + ".") {
-				return
-			}
-			continue
-		}
-		parked = ""
-
-		if attempt == 0 {
-			e.setState(StateConnecting)
-			e.log.Addf("Connecting to %s (%s, device: %s).", cfg.Target(), describeCodec(cfg), e.Status().DeviceName)
-		} else {
-			e.update(func(st *Status) { st.Reconnects++ })
-			e.setState(StateReconnecting)
-		}
-		attempt++
-
-		streamed, cause, reason := e.runOnce(ctx, ff.Path, args, cfg)
-		if ctx.Err() != nil {
-			return
-		}
-		lastCause = cause
-		if streamed >= StableAfter {
-			backoff = BackoffMin
-		}
-		e.log.Addf("%s Trying again in %s.", reason, backoff)
-		e.setError(reason)
-		e.setState(StateReconnecting)
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		backoff *= 2
-		if backoff > BackoffMax {
-			backoff = BackoffMax
-		}
+		e.setState(StateConnecting)
+		// Runs until Stop. Problems from here on are the capture's, the
+		// sender's or the recorder's, and each retries by itself.
+		e.runSession(ctx, ff.Path, cfg)
 	}
+}
+
+// onConnected is called when the sender is through to the server.
+func (e *Engine) onConnected(cfg config.Config, now time.Time) {
+	e.log.Addf("Streaming to %s.", cfg.Target())
+	e.mu.Lock()
+	e.lastOK = now
+	e.mu.Unlock()
+	e.update(func(st *Status) {
+		st.State = StateStreaming
+		st.Since = now
+		st.ConnectedSince = &now
+		st.Silent = false
+		st.SilentSince = nil
+	})
+}
+
+func (e *Engine) onLevels(lv meter.Levels) {
+	threshold := e.getConfig().SilenceThresholdDb
+	e.mu.Lock()
+	e.st.Levels = lv
+	if lv.Max() > threshold {
+		e.lastOK = time.Now()
+	}
+	e.publish(Event{Levels: &lv})
+	e.mu.Unlock()
+}
+
+// checkSilence raises or clears the "input is silent" warning. The server has
+// its own silence detection; this one tells the person at the studio PC.
+func (e *Engine) checkSilence() {
+	seconds := e.getConfig().SilenceSeconds
+	if seconds <= 0 {
+		return
+	}
+	e.mu.Lock()
+	lastOK, wasSilent, state := e.lastOK, e.st.Silent, e.st.State
+	e.mu.Unlock()
+	if state != StateStreaming {
+		return
+	}
+	silent := time.Since(lastOK) > time.Duration(seconds)*time.Second
+	if silent == wasSilent {
+		return
+	}
+	if silent {
+		e.log.Addf("Warning: the input has been silent for %d seconds.", seconds)
+	} else {
+		e.log.Addf("Audio is back on the input.")
+	}
+	e.update(func(st *Status) {
+		if st.State != StateStreaming {
+			return
+		}
+		st.Silent = silent
+		if silent {
+			st.SilentSince = &lastOK
+		} else {
+			st.SilentSince = nil
+		}
+	})
 }
 
 func describeCodec(cfg config.Config) string {
@@ -387,248 +536,9 @@ func (e *Engine) relocateDevice(ctx context.Context, ffPath string, cfg config.C
 	return cfg
 }
 
-// runOnce runs ffmpeg until it exits or ctx ends. It returns how long audio
-// was flowing and why ffmpeg stopped.
-func (e *Engine) runOnce(ctx context.Context, ffPath string, args []string, cfg config.Config) (streamed time.Duration, cause ffmpeg.Cause, reason string) {
-	cmd := exec.Command(ffPath, args...)
-	procutil.HideWindow(cmd)
-	procutil.PrepareChild(cmd)
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return 0, ffmpeg.CauseSetup, "ffmpeg could not be started: " + err.Error() + "."
-	}
-
-	started := time.Now()
-	var (
-		runMu       sync.Mutex
-		tail        []string  // last lines of ffmpeg output of this run
-		lastData    time.Time // last PCM from ffmpeg
-		connectedAt time.Time
-	)
-
-	// ffmpeg's log.
-	logLines := &lineSink{fn: func(line string) {
-		line = ffmpeg.Redact(line, cfg.Passphrase)
-		e.log.Add("ffmpeg", line)
-		runMu.Lock()
-		tail = append(tail, line)
-		if len(tail) > 80 {
-			tail = tail[len(tail)-80:]
-		}
-		runMu.Unlock()
-	}}
-	cmd.Stderr = logLines
-
-	// The level-meter PCM. Its first bytes mean the SRT connection is up.
-	m := meter.New(meterWindowFrame, func(lv meter.Levels) { e.onLevels(lv, cfg) })
-	first := true
-	cmd.Stdout = writerFunc(func(p []byte) {
-		now := time.Now()
-		runMu.Lock()
-		lastData = now
-		if first {
-			connectedAt = now
-		}
-		runMu.Unlock()
-		if first {
-			first = false
-			e.onConnected(cfg, now)
-		}
-		m.Write(p)
-	})
-
-	// Once ffmpeg is gone, do not wait forever for its output pipes to close.
-	cmd.WaitDelay = 2 * time.Second
-
-	if err := cmd.Start(); err != nil {
-		return 0, ffmpeg.CauseSetup, "ffmpeg could not be started: " + err.Error() + "."
-	}
-	if err := procutil.BindToParent(cmd.Process); err != nil {
-		e.log.Addf("Note: could not tie ffmpeg to this program (%v). It still works.", err)
-	}
-
-	exited := make(chan struct{})
-	go func() {
-		cmd.Wait()
-		logLines.Flush()
-		close(exited)
-	}()
-
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	watchdog := ""
-	watchdogCause := ffmpeg.CauseOther
-	stopping := false
-	ctxDone := ctx.Done()
-
-	for {
-		select {
-		case <-exited:
-			runMu.Lock()
-			defer runMu.Unlock()
-			if !connectedAt.IsZero() {
-				streamed = time.Since(connectedAt)
-			}
-			switch {
-			case stopping:
-				return streamed, ffmpeg.CauseOther, ""
-			case watchdog != "":
-				return streamed, watchdogCause, watchdog
-			default:
-				cause, reason := ffmpeg.Explain(tail, cfg)
-				return streamed, cause, reason
-			}
-
-		case <-ctxDone:
-			ctxDone = nil // handle the stop request once, then wait for ffmpeg to exit
-			stopping = true
-			runMu.Lock()
-			connected := !connectedAt.IsZero()
-			runMu.Unlock()
-			if !connected {
-				// Nothing is on air yet, so there is nothing to close neatly.
-				cmd.Process.Kill()
-				continue
-			}
-			// "q" makes ffmpeg close the SRT connection properly, so the
-			// server sees the disconnect at once instead of after a timeout.
-			io.WriteString(stdin, "q")
-			procutil.Interrupt(cmd.Process)
-			go func() {
-				select {
-				case <-exited:
-				case <-time.After(stopGrace):
-					cmd.Process.Kill()
-				}
-			}()
-
-		case <-ticker.C:
-			if stopping || watchdog != "" {
-				continue
-			}
-			runMu.Lock()
-			last, connected := lastData, !connectedAt.IsZero()
-			runMu.Unlock()
-			switch {
-			case !connected && time.Since(started) > ConnectWatchdog:
-				watchdog = "ffmpeg did not get audio flowing in time. Check the audio device and the connection."
-			case connected && time.Since(last) > StreamWatchdog:
-				watchdog = "The audio device stopped delivering audio."
-				watchdogCause = ffmpeg.CauseDevice
-			}
-			if watchdog != "" {
-				e.log.Addf("Watchdog: %s Restarting ffmpeg.", watchdog)
-				cmd.Process.Kill()
-				continue
-			}
-			if connected {
-				e.checkSilence(cfg)
-			}
-		}
-	}
-}
-
-func (e *Engine) onConnected(cfg config.Config, now time.Time) {
-	e.log.Addf("Streaming to %s.", cfg.Target())
-	e.mu.Lock()
-	e.lastOK = now
-	e.mu.Unlock()
-	e.update(func(st *Status) {
-		st.State = StateStreaming
-		st.Since = now
-		st.ConnectedSince = &now
-		st.Silent = false
-		st.SilentSince = nil
-	})
-}
-
-func (e *Engine) onLevels(lv meter.Levels, cfg config.Config) {
-	e.mu.Lock()
-	e.st.Levels = lv
-	if lv.Max() > cfg.SilenceThresholdDb {
-		e.lastOK = time.Now()
-	}
-	e.publish(Event{Levels: &lv})
-	e.mu.Unlock()
-}
-
-// checkSilence raises or clears the "input is silent" warning. The server has
-// its own silence detection; this one tells the person at the studio PC.
-func (e *Engine) checkSilence(cfg config.Config) {
-	if cfg.SilenceSeconds <= 0 {
-		return
-	}
-	e.mu.Lock()
-	lastOK, wasSilent := e.lastOK, e.st.Silent
-	e.mu.Unlock()
-	silent := time.Since(lastOK) > time.Duration(cfg.SilenceSeconds)*time.Second
-	if silent == wasSilent {
-		return
-	}
-	if silent {
-		e.log.Addf("Warning: the input has been silent for %d seconds.", cfg.SilenceSeconds)
-	} else {
-		e.log.Addf("Audio is back on the input.")
-	}
-	e.update(func(st *Status) {
-		if st.State != StateStreaming {
-			return
-		}
-		st.Silent = silent
-		if silent {
-			st.SilentSince = &lastOK
-		} else {
-			st.SilentSince = nil
-		}
-	})
-}
-
 func capitalize(s string) string {
 	if s == "" {
 		return s
 	}
 	return strings.ToUpper(s[:1]) + s[1:]
-}
-
-// writerFunc turns a function into the io.Writer that os/exec wants.
-type writerFunc func(p []byte)
-
-func (f writerFunc) Write(p []byte) (int, error) {
-	f(p)
-	return len(p), nil
-}
-
-// lineSink splits what ffmpeg prints into lines. os/exec writes to it from
-// one goroutine.
-type lineSink struct {
-	buf []byte
-	fn  func(line string)
-}
-
-func (s *lineSink) Write(p []byte) (int, error) {
-	s.buf = append(s.buf, p...)
-	for {
-		i := bytes.IndexAny(s.buf, "\r\n")
-		if i < 0 {
-			break
-		}
-		s.emit(s.buf[:i])
-		s.buf = s.buf[i+1:]
-	}
-	if len(s.buf) > 64*1024 { // a line without an end: do not grow forever
-		s.Flush()
-	}
-	return len(p), nil
-}
-
-// Flush emits what is left when the output ends without a line break.
-func (s *lineSink) Flush() {
-	s.emit(s.buf)
-	s.buf = s.buf[:0]
-}
-
-func (s *lineSink) emit(line []byte) {
-	if text := strings.TrimRight(string(line), " \t"); strings.TrimSpace(text) != "" {
-		s.fn(text)
-	}
 }

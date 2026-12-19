@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	"image/draw"
+	"image/png"
 	"math"
 )
 
@@ -127,4 +129,41 @@ func dib(img *image.NRGBA) []byte {
 		buf.Write(row)
 	}
 	return buf.Bytes()
+}
+
+// PNG returns the icon as a PNG of size pixels. The macOS menu bar shows it
+// at 16 points, so 32 pixels are sharp on a Retina screen.
+func PNG(size int, c color.NRGBA) []byte {
+	var buf bytes.Buffer
+	png.Encode(&buf, Draw(size, c))
+	return buf.Bytes()
+}
+
+// ICNS returns a macOS .icns file: the disc with a margin, as macOS app icons
+// have, in every size Finder and the Dock ask for.
+func ICNS(c color.NRGBA) []byte {
+	entries := []struct {
+		kind string
+		size int
+	}{
+		{"ic11", 32}, {"ic12", 64}, {"ic07", 128}, {"ic13", 256},
+		{"ic08", 256}, {"ic14", 512}, {"ic09", 512}, {"ic10", 1024},
+	}
+	var body bytes.Buffer
+	for _, e := range entries {
+		canvas := image.NewNRGBA(image.Rect(0, 0, e.size, e.size))
+		inner := e.size * 13 / 16
+		off := (e.size - inner) / 2
+		draw.Draw(canvas, image.Rect(off, off, off+inner, off+inner), Draw(inner, c), image.Point{}, draw.Src)
+		var p bytes.Buffer
+		png.Encode(&p, canvas)
+		body.WriteString(e.kind)
+		binary.Write(&body, binary.BigEndian, uint32(8+p.Len()))
+		body.Write(p.Bytes())
+	}
+	var out bytes.Buffer
+	out.WriteString("icns")
+	binary.Write(&out, binary.BigEndian, uint32(8+body.Len()))
+	out.Write(body.Bytes())
+	return out.Bytes()
 }

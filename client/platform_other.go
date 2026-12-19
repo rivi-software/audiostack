@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && !(darwin && cgo)
 
 package main
 
@@ -11,8 +11,9 @@ import (
 
 const defaultCommandHelp = "same as run"
 
-// On macOS and Linux the program is a plain foreground process. The tray and
-// the service are Windows features.
+// On Linux, and on macOS when built without cgo, the program is a plain
+// foreground process. The menu bar app on macOS needs cgo, see
+// platform_darwin.go; the service is a Windows feature.
 
 func attachConsole() {}
 

@@ -1,12 +1,16 @@
 # AudioStack Link
 
-AudioStack Link runs on the studio PC. It takes the sound of one audio device and sends it to the AudioStack server over SRT. When the connection drops, it reconnects by itself, for as long as it runs.
+AudioStack Link runs on the studio computer. It takes the sound of one audio device and sends it to the AudioStack server over SRT. When the connection drops, it reconnects by itself, for as long as it runs. Meanwhile it can keep a safety recording on the computer, which goes on while the server is out of reach, and it shows how well the line holds up.
 
-It is one small Windows program, with one installer. It uses ffmpeg to capture, encode and send; the installer brings that along.
+It is one small program, with one installer for Windows and a menu bar app for macOS. It uses ffmpeg to capture, encode and send; both bring that along.
 
-> **Status: first version.** The streaming core is tested end to end on Linux against ffmpeg and against Liquidsoap, the software the server uses. On Windows, every change is tested by a machine: it installs the program with the installer on Windows Server, streams the test tone, runs it as a service, updates it and removes it. That machine has no sound cards and nobody looking at it. So the tray icon, start with Windows and real sound cards have not been tried yet. Try it on one PC before you rely on it.
+> **Status: first version.** **macOS:** the built app streams and records in CI, and the program streamed from real audio inputs on a Mac. The menu bar icon and the microphone question of the app itself have not been seen by a person yet.
+>
+> **Windows:** The streaming core is tested end to end on Linux against ffmpeg and against Liquidsoap, the software the server uses. On Windows, every change is tested by a machine: it installs the program with the installer on Windows Server, streams the test tone, runs it as a service, updates it and removes it. That machine has no sound cards and nobody looking at it. So the tray icon, start with Windows and real sound cards have not been tried yet. Try it on one PC before you rely on it.
 
 ## Install
+
+### On Windows
 
 You need Windows 10 or 11, 64-bit, and an account that may install software.
 
@@ -30,7 +34,23 @@ AudioStack-Link-Setup-1.2.0.exe /S /SERVICE     the program and the Windows serv
 
 Follow it with `audiostack-link.exe import` (see [Command line](#command-line)) to load the server settings.
 
-On **Linux and macOS** there is no installer and no tray icon. The release has the program as a `.tar.gz` for each; it runs in a terminal and shows the same settings page. Install an ffmpeg that includes libsrt yourself.
+### On a Mac
+
+You need macOS 13 or later, on Apple silicon or Intel.
+
+1. Get `AudioStack-Link-<version>-macOS.dmg` from the same [releases page](https://github.com/rivi-software/audiostack/releases). It is about 75 MB and holds the app and ffmpeg.
+2. Open it and drag **AudioStack Link** to **Applications**.
+3. Open the app. It is not signed by a known developer, so the first time macOS refuses it. Go to System Settings, Privacy & Security, and choose **Open Anyway** next to the message about AudioStack Link.
+4. A round icon appears in the menu bar, at the top right. The first time, the settings page opens in your browser. You can always open it again from that icon, or at <http://127.0.0.1:8765>. There is no Dock icon: it is a menu bar app.
+5. The first time it streams from a sound card, macOS asks whether AudioStack Link may use the microphone. Choose **Allow**; without that it only sends silence. To change it later: System Settings, Privacy & Security, Microphone.
+
+**Open at Login** in the menu bar menu (or the tick box on the settings page) starts the app when you log in. While it streams, the app keeps the Mac from going to sleep; the screen may still go dark.
+
+**To update**, quit the app from its menu, and drag the new one to Applications. **To remove it**, quit it and move it to the Trash. Your settings stay in `~/Library/Application Support/audiostack-link`.
+
+### On Linux
+
+There is no installer and no tray icon. The release has the program as a `.tar.gz`; it runs in a terminal and shows the same settings page. Install an ffmpeg that includes libsrt yourself.
 
 ## Set up
 
@@ -49,7 +69,44 @@ The status line tells you what is happening:
 | Cannot start | red | Something is missing: no device chosen, no ffmpeg, incomplete server settings. It starts by itself once that is fixed. |
 | Stopped | grey | You stopped it, or it was never started. |
 
-The level meters show the input, left and right, in dBFS. If the input stays silent for 10 seconds, the page shows a warning. The stream keeps running: the server decides when to switch to the emergency audio.
+The level meters show the input, left and right, in dBFS, as soon as the device delivers audio, also while it is still connecting. If the input stays silent for 10 seconds, the page shows a warning. The stream keeps running: the server decides when to switch to the emergency audio.
+
+## Input processing
+
+Under **Audio**, three controls change the sound before it is sent, recorded and metered. They take effect at once, without reconnecting, so you can set them while you watch the meters.
+
+| Control | What it does |
+| --- | --- |
+| Input gain | -24 to +24 dB, in steps of half a dB. Use it when the mixer output is too quiet or too loud and cannot be changed there. |
+| Channels | Stereo as it comes, the left input on both sides, the right input on both sides, or left and right mixed to mono. For a mono microphone on one input of a stereo card, choose that input. |
+| Limiter | Keeps peaks under -1 dBFS, so loud moments do not clip. It looks 5 ms ahead and lets go in about 100 ms. Below -1 dBFS it changes nothing. |
+
+## Connection health
+
+While it runs, the page shows how well the line to the server holds up since you pressed Start:
+
+- **Quality** over the last ten minutes: *good*; *unsteady* after a lost connection or dropped audio; *poor* after three lost connections or two seconds of dropped audio.
+- **Sending now**: what actually goes out, in kbit/s, and a graph of the last two minutes against the bitrate you chose. A line that cannot keep up shows as dips (amber bars).
+- **On air**: the share of the time it was connected.
+- **Audio dropped**: when the line cannot take the audio as fast as it comes, the program drops the oldest audio instead of falling further and further behind. Each drop is in the history.
+- **History**: connections, lost connections with the reason and how long they lasted, and drops.
+
+Unsteady or poor, again and again? Raise the latency, choose a lower bitrate, or have the internet line checked.
+
+## Safety recording
+
+Under **Safety recording**, tick **Record the input on this computer**. The program then also writes the input, after the input processing, to files. The recording does not depend on the server: it goes on while the connection is down, so nothing is lost.
+
+| Setting | Default |
+| --- | --- |
+| Folder | Windows: `C:\ProgramData\AudioStack Link\Recordings`. Mac: `Music/AudioStack Link` in your home folder. Linux: `~/.config/audiostack-link/recordings`. |
+| Format | FLAC, lossless, about 400 MB per hour. Or Opus at 96 kbit/s, about 45 MB per hour. |
+| New file every | Hour, starting on the full hour. Also 15 minutes, 30 minutes or 2 hours. |
+| Delete recordings after | 14 days. 0 keeps everything. |
+
+The files are named after the time they start, for example `AudioStack Link 2026-12-19 14-00-00.flac`. Only files with such a name are ever deleted. Recording pauses when less than 1 GB is free on that disk, and starts again once there is room. **Open folder** shows the folder (not in the Windows service).
+
+The recording runs while the program streams, so it starts with **Start streaming** and stops with **Stop streaming**. A new file also starts when the audio device came back after a problem.
 
 ## Codecs
 
@@ -112,7 +169,10 @@ Options:
 | Program | `C:\Program Files\AudioStack Link` |
 | Settings | `C:\ProgramData\AudioStack Link\config.json` |
 | Log | `C:\ProgramData\AudioStack Link\audiostack-link.log` (kept under 1 MB, one older file as `.old`) |
+| Recordings | `C:\ProgramData\AudioStack Link\Recordings`, unless you chose another folder |
 | ffmpeg | `ffmpeg.exe` next to `audiostack-link.exe`, where the installer puts it. If there is none, the one on `PATH`. |
+
+On a Mac: the app is in `/Applications/AudioStack Link.app`, with ffmpeg inside it; the settings and the log are in `~/Library/Application Support/audiostack-link`; the recordings in `~/Music/AudioStack Link`.
 
 ## Troubleshooting
 
@@ -134,7 +194,15 @@ Options:
 
 **The level looks 3 dB low.** A mono device is copied to both channels at 3 dB less. That is how ffmpeg mixes mono to stereo.
 
-**It reconnects every few minutes.** Raise the latency, for example to 800. Check the internet line for packet loss.
+**It reconnects every few minutes.** Raise the latency, for example to 800. Check the internet line for packet loss. The connection health on the page shows when it happens and why.
+
+**"The connection stalled".** The connection was open, but nothing could be sent for 8 seconds. The line is overloaded or broke off without a word. The program reconnects by itself.
+
+**"Recording paused: less than 1024 MB is free".** Free up space on that disk, choose another folder, or keep the recordings for fewer days.
+
+**On a Mac, the meters stay at the bottom with a real sound card.** macOS did not allow the microphone. System Settings, Privacy & Security, Microphone: switch on AudioStack Link, then stop and start streaming.
+
+**On a Mac, the stream stops at night.** The app keeps the Mac awake while it streams, but a MacBook with its lid closed still sleeps. Keep it open, or connect a display and power.
 
 **The settings page does not open.** Another program may use port 8765. Start with `-listen 127.0.0.1:8766`.
 
@@ -145,7 +213,7 @@ For anything else, the **Log** on the settings page shows what ffmpeg said.
 - The settings page has no login. It only listens on this computer (`127.0.0.1`). It refuses requests that come from other web sites open in your browser.
 - The passphrase is stored in `config.json` in readable form. The page never shows it again after saving. Anyone who can read that file, or see the process list of this PC, can read the passphrase. Treat the studio PC accordingly.
 - After `install`, every user of the PC may change the settings folder. The service and the tray program share it.
-- Audio is encrypted on the way to the server (AES, from the passphrase).
+- Audio is encrypted on the way to the server (AES, from the passphrase). The safety recordings are not encrypted: they are plain audio files.
 
 ## Build from source
 
@@ -157,7 +225,7 @@ VERSION=1.2.0 ./build.sh                    # with a version number
 TARGETS="windows/amd64 linux/amd64" ./build.sh
 ```
 
-`build.sh` uses a local Go if there is one, and a `golang` container otherwise. It gives the bare program. To try that on a Windows PC without the installer, copy the `dist` folder there and run `fetch-ffmpeg.ps1` once: it downloads an ffmpeg with SRT.
+`build.sh` uses a local Go if there is one, and a `golang` container otherwise. It gives the bare program; on macOS without the menu bar icon, which needs cgo (see [the macOS app](#the-macos-app)). To try that on a Windows PC without the installer, copy the `dist` folder there and run `fetch-ffmpeg.ps1` once: it downloads an ffmpeg with SRT.
 
 ### The installer
 
@@ -172,7 +240,20 @@ The ffmpeg inside is fixed in `installer/ffmpeg.env`: a download address and its
 
 `installer/audiostack-link.ico` is the icon of the installer and of the Start menu shortcut. It is the "on air" tray icon as a file; `go test ./internal/icon -update` writes it again after the icon changed.
 
-On a pull request, on `main` and for a release, GitHub Actions builds all of this and tests the installer on Windows. See [the main README](../README.md#ci-and-releases).
+### The macOS app
+
+```bash
+VERSION=1.2.0 macos/build.sh      # dist/release-macos/AudioStack-Link-1.2.0-macOS.dmg
+macos/smoke.sh "dist/macos/stage/AudioStack Link.app"
+```
+
+`macos/build.sh` must run on a Mac with Go and the Xcode command line tools (`xcode-select --install`). It builds the program for Apple silicon and for Intel and joins them into one, puts ffmpeg next to it in `AudioStack Link.app`, and makes the disk image. `macos/smoke.sh` then streams and records the test tone with the built app.
+
+The ffmpeg inside is fixed in `macos/ffmpeg.env`, like the one for Windows: the static builds by [Martin Riedl](https://ffmpeg.martin-riedl.de) for both kinds of Mac, with their checksums. Those builds are GPL, version 3; `LICENSES.txt` in the app and on the disk image holds that licence and says where the source code is.
+
+The app is signed ad hoc. With `SIGN_IDENTITY` set to a "Developer ID Application" certificate it is signed with that, with the hardened runtime and the microphone entitlement, ready to be notarized; notarizing is not part of the script. `macos/AppIcon.icns` is drawn by the program too: `go test ./internal/icon -update` writes it again.
+
+On a pull request, on `main` and for a release, GitHub Actions builds all of this, tests the installer on Windows and the app on a Mac. See [the main README](../README.md#ci-and-releases).
 
 ### Tests
 
@@ -181,32 +262,45 @@ go vet ./... && GOOS=windows GOARCH=amd64 go vet ./...
 go test -race ./...
 ```
 
-The unit tests cover the settings and both import formats, the device list parser, the ffmpeg command line, the level meter, the tray icon file format, the settings page and its request checks, and the supervisor. The supervisor tests use small shell scripts in place of ffmpeg.
+The unit tests cover the settings and both import formats, the device list parser, the ffmpeg command lines, the input processing and the limiter, the level meter, the icon file formats, the settings page and its request checks, and the supervisor: capture, sender, recorder, health, and what a changed setting restarts. The supervisor tests use a small shell script in place of ffmpeg.
 
-`scripts/e2e.sh` is the end-to-end test. It runs the real program with the test tone against an ffmpeg SRT listener with a passphrase: connect, levels, every codec preset, a lost connection, a wrong passphrase. It needs Linux with ffmpeg, curl and jq, so run it in a container. The first lines of the script show how.
+`scripts/e2e.sh` is the end-to-end test. It runs the real program with the test tone against an ffmpeg SRT listener with a passphrase: connect, levels, connection health, every codec preset, a lost connection, a wrong passphrase, gain and limiter applied without reconnecting, and a safety recording without gaps while the server was gone. It needs Linux with ffmpeg, curl and jq, so run it in a container. The first lines of the script show how. With `E2E_KEEP=<folder>` it keeps its logs and recordings there.
 
 `installer/test.ps1` tests the installer on a real Windows: install, stream the test tone with the installed ffmpeg to a listener on the same PC, set up the service, update while it runs, uninstall. It installs and removes the program for real, so it is for a machine you throw away afterwards, not for a studio PC.
 
 ## How it works
 
-One ffmpeg process does the audio work. It has two outputs fed by the same capture:
+Three ffmpeg processes do the audio work, with this program in the middle:
 
-1. The encoded audio, in MPEG-TS, over SRT to the server. The program is the SRT caller, the server listens.
-2. Raw audio on a pipe to this program, for the level meters.
+```
+sound card ─▶ capture ffmpeg ─PCM─▶ AudioStack Link ─PCM─▶ sender ffmpeg ─SRT─▶ server
+                                     gain, channels,  └─PCM─▶ recorder ffmpeg ─▶ files
+                                     limiter, meters
+```
 
-ffmpeg only starts moving audio when every output is open. So the first audio on the pipe also means: the SRT connection is up. That is how the program knows it is on air.
+1. The **capture** reads the device and writes raw 48 kHz stereo audio on a pipe.
+2. The program processes it (gain, channels, limiter), measures the levels, and gives a copy to the sender and to the recorder. Each has its own short queue. When one cannot keep up, its oldest audio is dropped, and the other is not held up.
+3. The **sender** encodes the audio in MPEG-TS and sends it over SRT. The program is the SRT caller, the server listens. The sender reports how many bytes went out; the first bytes mean the connection is up. That is how the program knows it is on air, and where the send rate comes from.
+4. The **recorder** writes the files.
 
-When ffmpeg stops for any reason, the program reads its last messages, turns them into one plain sentence, waits, and starts it again. The wait starts at 1 second and doubles up to 10 seconds. A connection that lasted 10 seconds resets it. A watchdog restarts ffmpeg when no audio arrives for 8 seconds.
+Because only the sender talks to the server, a lost connection only restarts the sender: the capture and the recording go on. A new server or codec also only restarts the sender, new recording settings only the recorder, and the input processing restarts nothing. Another device restarts everything.
+
+When an ffmpeg stops for any reason, the program reads its last messages, turns them into one plain sentence, waits, and starts it again. The wait starts at 1 second and doubles up to 10 seconds. A run that lasted 10 seconds resets it. Watchdogs restart the capture when the device delivers no audio for 8 seconds, and the sender when nothing could be sent for 8 seconds.
 
 | Folder | What is in it |
 | --- | --- |
 | `main.go`, `app.go` | Command line, start-up |
-| `platform_windows.go` | Tray icon, Windows service, start with Windows |
+| `platform_windows.go` | Windows service, start with Windows |
+| `platform_darwin.go`, `awake_darwin.go` | Menu bar app, Open at Login, keeping the Mac awake |
+| `tray.go` | The tray and menu bar menu, for Windows and macOS |
 | `internal/config` | Settings file, import of connection file and `srt://` address |
 | `internal/devices` | Audio device list from ffmpeg |
 | `internal/ffmpeg` | Finding ffmpeg, the command line, explaining its errors |
-| `internal/engine` | Keeping ffmpeg alive, states, watchdog, silence warning |
+| `internal/engine` | Keeping the three ffmpegs alive, moving audio between them, states, watchdogs, health, silence warning, recording |
+| `internal/dsp` | Input gain, channels, limiter |
+| `internal/diskfree` | Free space, for the recording |
 | `internal/meter` | Peak and RMS levels |
 | `internal/web` | Settings page and its JSON API |
 | `internal/icon` | Tray icons, drawn in code |
 | `installer` | The Windows installer, the ffmpeg it includes, and its test |
+| `macos` | The macOS app: its build script, the ffmpeg it includes, its icon, and its smoke test |

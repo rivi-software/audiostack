@@ -4,8 +4,6 @@
 #   AudioStack-Link-Setup-<version>.exe              Windows x64 installer, ffmpeg included
 #   audiostack-link-<version>-linux-amd64.tar.gz     the command line program
 #   audiostack-link-<version>-linux-arm64.tar.gz
-#   audiostack-link-<version>-macos-arm64.tar.gz
-#   audiostack-link-<version>-macos-amd64.tar.gz
 #   SHA256SUMS.txt
 #
 #   VERSION=1.2.0 ./release.sh
@@ -18,7 +16,8 @@ cd "$(dirname "$0")"
 
 VERSION="${VERSION:?Set VERSION, for example: VERSION=1.2.0 ./release.sh}"
 export VERSION="${VERSION#v}"
-PLATFORMS="linux/amd64 linux/arm64 darwin/arm64 darwin/amd64"
+# The macOS app is built on a Mac, by macos/build.sh.
+PLATFORMS="linux/amd64 linux/arm64"
 
 TARGETS="windows/amd64 $PLATFORMS" ./build.sh
 installer/build.sh
@@ -30,9 +29,7 @@ cp "dist/AudioStack-Link-Setup-$VERSION.exe" dist/release/
 for platform in $PLATFORMS; do
   os="${platform%/*}"
   arch="${platform#*/}"
-  label="$os"
-  [ "$os" = darwin ] && label=macos
-  name="audiostack-link-$VERSION-$label-$arch"
+  name="audiostack-link-$VERSION-$os-$arch"
   mkdir -p "dist/pack/$name"
   cp "dist/audiostack-link-$os-$arch" "dist/pack/$name/audiostack-link"
   cp README.md dist/LICENSES.txt "dist/pack/$name/"
