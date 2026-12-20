@@ -6,3 +6,4 @@ export * from './urls.ts';
 export * from './liquidsoap.ts';
 export * from './icecast.ts';
 export * from './logger.ts';
+export * from './updates.ts';

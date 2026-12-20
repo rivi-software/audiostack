@@ -10,14 +10,15 @@ import { fieldErrors } from '../lib/validation.ts';
 import { Button, IconButton } from '../ui/Button.tsx';
 import { ConfirmDialog, Dialog } from '../ui/Dialog.tsx';
 import { Field, NumberInput, TextInput } from '../ui/Field.tsx';
-import { IconGlobe, IconKey, IconListeners, IconSend, IconTrash, IconUserPlus, IconUsers } from '../ui/icons.ts';
+import { IconDownload, IconGlobe, IconKey, IconListeners, IconSend, IconTrash, IconUserPlus, IconUsers } from '../ui/icons.ts';
 import { Alert, Card, CardHeader, PageHeader, SaveBar, Spinner } from '../ui/misc.tsx';
 import { TabPanel, Tabs, type TabItem } from '../ui/Tabs.tsx';
 import { useToast } from '../ui/Toast.tsx';
+import { UpdatesSection } from './Updates.tsx';
 
-type SettingsTab = 'general' | 'analytics' | 'alerts' | 'users';
-const TAB_IDS: SettingsTab[] = ['general', 'analytics', 'alerts', 'users'];
-const TAB_PREFIX: Record<SettingsTab, string[]> = { general: ['publicStreamUrl', 'srtHost'], analytics: ['analytics'], alerts: ['alerts'], users: [] };
+type SettingsTab = 'general' | 'analytics' | 'alerts' | 'users' | 'updates';
+const TAB_IDS: SettingsTab[] = ['general', 'analytics', 'alerts', 'users', 'updates'];
+const TAB_PREFIX: Record<SettingsTab, string[]> = { general: ['publicStreamUrl', 'srtHost'], analytics: ['analytics'], alerts: ['alerts'], users: [], updates: [] };
 
 function validate(settings: Settings): Record<string, string> {
   const result = SettingsSchema.safeParse(settings);
@@ -256,6 +257,7 @@ export function SettingsPage({ tab }: { tab?: string }) {
     { id: 'analytics', label: 'Analytics', icon: <IconListeners />, errors: countErrors(errors, 'analytics') },
     { id: 'alerts', label: 'Alerts', icon: <IconSend />, errors: countErrors(errors, 'alerts') },
     { id: 'users', label: 'Users', icon: <IconUsers /> },
+    { id: 'updates', label: 'Updates', icon: <IconDownload /> },
   ];
 
   if (query.error && !draft) {
@@ -390,6 +392,7 @@ export function SettingsPage({ tab }: { tab?: string }) {
         ) : null}
 
         {active === 'users' ? <UsersSection /> : null}
+        {active === 'updates' ? <UpdatesSection /> : null}
       </TabPanel>
 
       <SaveBar

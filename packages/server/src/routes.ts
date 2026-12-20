@@ -40,6 +40,7 @@ import { HttpError, json, readJson, Router, type RequestContext } from './http.t
 import { monitor } from './monitor.ts';
 import { posthog } from './posthog.ts';
 import { getSettings, saveSettings } from './settings.ts';
+import { recordFinishedUpdate, startUpdate, updateStatus } from './updates.ts';
 import {
   createStation,
   deleteStation,
@@ -469,3 +470,17 @@ router.add('PUT', '/api/users/:id/password', async (ctx) => {
   const headers = id === ctx.user?.id ? { 'Set-Cookie': startSession(id, ctx.secure) } : undefined;
   return json({ ok: true }, 200, headers);
 });
+
+// ---------------------------------------------------------------------------
+// Updates
+// ---------------------------------------------------------------------------
+
+router.add('GET', '/api/updates', async () => {
+  const status = await updateStatus();
+  recordFinishedUpdate(status.job);
+  return json(status);
+});
+
+router.add('POST', '/api/updates/check', async (ctx) => json(await startUpdate('check', object(await readJson(ctx.req)), ctx.user?.username ?? 'unknown')));
+
+router.add('POST', '/api/updates/apply', async (ctx) => json(await startUpdate('apply', object(await readJson(ctx.req)), ctx.user?.username ?? 'unknown')));

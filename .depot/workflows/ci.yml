@@ -1,11 +1,11 @@
-# Depot CI: the server packages and the whole stack in Docker. The four images
+# Depot CI: the server packages and the whole stack in Docker. The images
 # are built on Depot's builders with `depot bake` (shared layer cache), tested
 # together, and on main and on version tags published to two registries.
 #
 # AudioStack Link stays on GitHub Actions (.github/workflows/ci.yml): its
 # installer is tested on Windows, which Depot CI does not have.
 #
-# Images, {proxy,icecast-kh,engine,server} under:
+# Images, {proxy,icecast-kh,engine,server,updater} under:
 #   kzms2z74wl.registry.depot.dev/audiostack  private; the build pushes here
 #   ghcr.io/rivi-software/audiostack           public; tested images only
 # Tags:
@@ -76,9 +76,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Write .env
         # internal: certificates the proxy signs itself, as there is no DNS here.
-        run: scripts/setup.sh --stream-domain stream.audiostack.test --tls internal
+        # AUDIOSTACK_DOCKER_CONFIG: the updater's check pulls with this job's registry login.
+        run: |
+          scripts/setup.sh --stream-domain stream.audiostack.test --tls internal
+          echo "AUDIOSTACK_DOCKER_CONFIG=$HOME/.docker" >> .env
       - name: Choose the image tag
-        run: echo "AUDIOSTACK_VERSION=sha-${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+        # AUDIOSTACK_COMMIT becomes a label on the images, which the dashboard shows.
+        run: |
+          echo "AUDIOSTACK_VERSION=sha-${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+          echo "AUDIOSTACK_COMMIT=$GITHUB_SHA" >> "$GITHUB_ENV"
       - name: Log in to the Depot registry
         if: env.PUBLISH
         run: echo "$DEPOT_TOKEN" | docker login "$REGISTRY" -u x-token --password-stdin
@@ -135,7 +141,7 @@ jobs:
           else
             echo "::warning::GHCR_TOKEN is not set: not publishing to $GHCR"
           fi
-          for image in proxy icecast-kh engine server; do
+          for image in proxy icecast-kh engine server updater; do
             flags=()
             for target in "${targets[@]}"; do flags+=(-t "${target%:*}/$image:${target##*:}"); done
             # Copies the manifest, and to GHCR the layers, registry to registry.

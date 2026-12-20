@@ -9,6 +9,7 @@ COPY package.json bun.lock tsconfig.base.json ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/engine/package.json packages/engine/
 COPY packages/server/package.json packages/server/
+COPY packages/updater/package.json packages/updater/
 COPY packages/web/package.json packages/web/
 RUN bun install --frozen-lockfile
 COPY packages/shared packages/shared

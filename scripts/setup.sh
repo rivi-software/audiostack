@@ -86,7 +86,7 @@ ask ADMIN_DOMAIN "Host name for the dashboard (empty: use the stream host name a
 ask ACME_EMAIL "E-mail address for the certificate authority (optional)" "$EMAIL_ARG"
 [ -n "$TLS_ARG" ] && put TLS_MODE "$TLS_ARG"
 
-for key in ENGINE_TOKEN ICECAST_SOURCE_PASSWORD ICECAST_ADMIN_PASSWORD ICECAST_RELAY_PASSWORD; do
+for key in ENGINE_TOKEN UPDATER_TOKEN ICECAST_SOURCE_PASSWORD ICECAST_ADMIN_PASSWORD ICECAST_RELAY_PASSWORD; do
   [ -n "$(get "$key")" ] || put "$key" "$(secret)"
 done
 [ -n "$(get SETUP_CODE)" ] || put SETUP_CODE "$(setup_code)"
