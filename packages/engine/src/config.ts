@@ -35,6 +35,12 @@ export const config = {
   mediaDir: process.env.MEDIA_DIR ?? '/media',
   /** Emergency copies for Icecast mounts; the same volume is Icecast's webroot/fallback. */
   icecastFallbackDir: process.env.ICECAST_FALLBACK_DIR ?? '/icecast-fallback',
+  /** Hourly logger files, one directory per station, kept until they are uploaded. */
+  loggerDir: process.env.LOGGER_DIR ?? `${process.env.DATA_DIR ?? '/data'}/logger`,
+  /** Most a station's logger may keep on disk while uploads fail; the oldest files go first. */
+  loggerBacklogBytes: int('LOGGER_BACKLOG_MB', 10_240) * 1024 * 1024,
+  /** How often finished logger files are looked for. */
+  loggerScanMs: int('LOGGER_SCAN_MS', 20_000),
   libPath: process.env.LIQ_LIB ?? '/app/liq/lib.liq',
   liquidsoapBin: process.env.LIQUIDSOAP_BIN ?? 'liquidsoap',
   /** First local control port handed to a station process. */

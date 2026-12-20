@@ -28,6 +28,8 @@ import {
   newId,
   newStationInput,
   slugify,
+  loggerConfigured,
+  loggerObjectKey,
   type ApiError,
   type ClientConfig,
   type CurrentListener,
@@ -111,6 +113,21 @@ function seed(): void {
   jazz.fallback = { name: 'jazz-emergency-loop.flac', size: 121_660_112, durationSec: 2710, uploadedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(), version: 'e5f6a7b8' };
   // One station sends to PostHog, the other does not: PostHog is set per station.
   noord.posthog = { ...noord.posthog, enabled: true, apiKey: 'phc_mockRadioNoord7Qm2Xv9LkT4' };
+  // Radio Noord keeps an hourly logger on R2.
+  noord.logger = {
+    enabled: true,
+    format: 'mp3',
+    bitrate: 128,
+    storage: {
+      endpoint: 'https://0123456789abcdef.r2.cloudflarestorage.com',
+      region: 'auto',
+      bucket: 'noord-logger',
+      accessKeyId: 'mockR2AccessKeyId0001',
+      secretAccessKey: 'mockR2SecretAccessKey0000000000000000001',
+      prefix: 'archive/',
+      virtualHostedStyle: false,
+    },
+  };
 
   stations.push(noord, jazz);
   for (const input of noord.inputs) inputSim.set(input.id, { connected: true, silent: false, since: Date.now() - 6 * 3600_000 });
@@ -172,6 +189,23 @@ function runtimeOf(station: Station): StationRuntime {
     desiredHash: `h${station.updatedAt}`,
     live: null,
   };
+  if (loggerConfigured(station.logger)) {
+    const hour = new Date(now);
+    hour.setMinutes(0, 0, 0);
+    base.logger = {
+      configured: true,
+      recording: station.enabled && station.logger.enabled,
+      writeError: '',
+      pendingFiles: 0,
+      pendingBytes: 0,
+      uploadedFiles: 37,
+      lastUploadAt: new Date(hour.getTime() + 41_000).toISOString(),
+      lastUploadKey: loggerObjectKey(station.logger.storage.prefix, station.slug, new Date(hour.getTime() - 3600_000), station.logger.format),
+      lastError: null,
+      lastErrorAt: null,
+      droppedFiles: 0,
+    };
+  }
   if (!station.enabled) return base;
   if ((startingUntil.get(station.id) ?? 0) > now) return { ...base, state: 'starting', pid: 4200 };
 
@@ -505,6 +539,7 @@ const SCRIPT_OPTIONS = {
   runtimePath: '/data/runtime/station.json',
   hlsDir: '/hls/station',
   fallbackPath: '/media/station/fallback.flac',
+  loggerDir: '/data/logger/station',
   icecast: { host: 'icecast', port: 8000, sourcePassword: 'mock-source-password' },
 };
 
@@ -737,6 +772,12 @@ async function handleApi(req: Request, path: string, url: URL): Promise<Response
       if (!data?.title) return fail(400, 'Missing title.', { title: 'Enter a title.' });
       nowPlaying.set(station.id, { title: data.title, artist: data.artist ?? '' });
       return ok();
+    }
+    if (rest === '/logger/test' && method === 'POST') {
+      await Bun.sleep(500);
+      return station.logger.storage.secretAccessKey.length >= 20
+        ? json({ ok: true })
+        : json({ ok: false, error: 'SignatureDoesNotMatch: The request signature we calculated does not match the signature you provided.' });
     }
     if (rest === '/posthog/test' && method === 'POST') {
       await Bun.sleep(500);

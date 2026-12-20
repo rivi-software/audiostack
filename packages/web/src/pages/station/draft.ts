@@ -19,6 +19,7 @@ export function toInput(station: Station): StationInput {
     hls: station.hls,
     icecastFallback: station.icecastFallback,
     posthog: station.posthog,
+    logger: station.logger,
   };
 }
 
@@ -35,6 +36,7 @@ const SCRIPT_OPTIONS = {
   runtimePath: 'runtime.json',
   hlsDir: 'hls',
   fallbackPath: 'fallback',
+  loggerDir: 'logger',
   icecast: { host: 'icecast', port: 8000, sourcePassword: '' },
 };
 
@@ -56,7 +58,7 @@ export function saveEffect(station: Station, draft: StationInput): 'live' | 'res
   }
 }
 
-export type StationTab = 'live' | 'inputs' | 'streams' | 'emergency' | 'analytics' | 'settings' | 'logs';
+export type StationTab = 'live' | 'inputs' | 'streams' | 'emergency' | 'analytics' | 'logger' | 'settings' | 'logs';
 
 const TAB_PREFIXES: Record<StationTab, string[]> = {
   live: [],
@@ -64,6 +66,7 @@ const TAB_PREFIXES: Record<StationTab, string[]> = {
   streams: ['streams', 'hls', 'maxListeners'],
   emergency: ['silence', 'icecastFallback'],
   analytics: ['posthog'],
+  logger: ['logger'],
   settings: ['name', 'slug', 'description', 'genre', 'website', 'enabled', 'id'],
   logs: [],
 };
@@ -74,7 +77,7 @@ export function errorCount(errors: Record<string, string>, tab: StationTab): num
 }
 
 export function firstTabWithErrors(errors: Record<string, string>): StationTab | null {
-  const order: StationTab[] = ['inputs', 'streams', 'emergency', 'analytics', 'settings'];
+  const order: StationTab[] = ['inputs', 'streams', 'emergency', 'analytics', 'logger', 'settings'];
   return order.find((tab) => errorCount(errors, tab) > 0) ?? null;
 }
 
