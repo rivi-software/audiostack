@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomInt, timingSafeEqual } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { User } from '@audiostack/shared';
@@ -178,8 +178,7 @@ function setupCodeFile(): string {
 
 function newSetupCode(): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = crypto.getRandomValues(new Uint8Array(12));
-  const raw = [...bytes].map((b) => alphabet[b % alphabet.length]).join('');
+  const raw = Array.from({ length: 12 }, () => alphabet[randomInt(alphabet.length)]).join('');
   return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8)}`;
 }
 

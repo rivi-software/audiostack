@@ -73,9 +73,13 @@ api() {
   # The body goes through a file in the private $WORK folder, not curl's
   # command line, which other users of the machine can read: it can hold the
   # admin password and the setup code.
+  # "@file" passes a file that is already there.
   if [ -n "$data" ]; then
-    printf '%s' "$data" > "$WORK/request"
-    args+=(-H 'Content-Type: application/json' --data-binary "@$WORK/request")
+    if [ "${data:0:1}" != "@" ]; then
+      printf '%s' "$data" > "$WORK/request"
+      data="@$WORK/request"
+    fi
+    args+=(-H 'Content-Type: application/json' --data-binary "$data")
   fi
   "${CURL[@]}" "${args[@]}" "$DASHBOARD/api$path"
 }
