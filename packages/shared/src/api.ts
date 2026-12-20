@@ -28,6 +28,7 @@
  *   GET    /api/stations/:id/script             -> text/plain (generated Liquidsoap script)
  *   GET    /api/stations/:id/inputs/:inputId/client-config -> ClientConfig (download)
  *   POST   /api/stations/:id/posthog/test       -> TestResult
+ *   POST   /api/stations/:id/logger/test        -> TestResult (writes a test object to the logger's storage)
  *
  *   GET    /api/listeners/current               -> CurrentListener[]
  *   GET    /api/listeners/history?range=&stationId= -> ListenerHistory

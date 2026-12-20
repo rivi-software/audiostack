@@ -9,6 +9,8 @@
 #   FALLBACK_PATH    emergency audio file, "" when none is configured
 #   ICECAST_HOST, ICECAST_PORT, ICECAST_PASSWORD
 #
+# Stations with an audio logger also call output_logger (see there).
+#
 # The SRT input chain (buffer trimming and the clock-drift controller) is
 # adapted from oszuidwest/zwfm-liquidsoap, MIT licensed,
 # (c) Omroepstichting ZuidWest & Stichting BredaNu.
@@ -37,7 +39,8 @@ let runtime_defaults =
     threshold_db = -45.0,
     max_silence = 15.0,
     min_audio = 5.0,
-    forced = ""
+    forced = "",
+    logger = null
   }
 
 def read_runtime() =
@@ -50,7 +53,8 @@ def read_runtime() =
         threshold_db: float,
         max_silence: float,
         min_audio: float,
-        forced: string
+        forced: string,
+        logger: bool?
       }
     ) = file.contents(RUNTIME_PATH)
     parsed
@@ -71,6 +75,9 @@ let silence_min_audio = ref(initial_runtime.min_audio)
 
 # "" selects automatic fallback, otherwise a source name.
 let forced_source = ref(initial_runtime.forced)
+
+# Whether the audio logger should record. Has no effect without output_logger.
+let logger_wanted = ref(initial_runtime.logger ?? false)
 
 # ---------------------------------------------------------------------------
 # Levels
@@ -570,6 +577,121 @@ def hls_status() =
 end
 
 # ---------------------------------------------------------------------------
+# Audio logger
+# ---------------------------------------------------------------------------
+
+let logger_enabled = ref(false)
+let logger_file = ref("")
+let logger_error = ref("")
+let logger_is_recording = ref(fun () -> false)
+let logger_apply = ref(fun () -> ())
+
+# Records the program in one file per clock hour. A file is written in
+# <dir>/recording, named after the second it was opened, and moved to <dir>
+# once it is closed: at the top of every hour, when recording is switched off,
+# and when the station stops. The engine uploads what is in <dir>.
+#
+# Recording starts and stops with the runtime setting "logger", without a
+# restart.
+def output_logger(~dir, ~ext, format, s) =
+  logger_enabled := true
+  let recording_dir = "#{dir}/recording"
+
+  # Disk writes on their own clock, like HLS.
+  let logger_source = mksafe(buffer(id="buffer_logger", s))
+  clock.assign_new(
+    id="logger_clock",
+    on_error=fun (err) ->
+      begin
+        logger_error := "#{error.kind(err)}: #{error.message(err)}"
+        log.severe(label="logger", "Logger failed: #{logger_error()}")
+      end,
+    [logger_source]
+  )
+
+  def file_name() =
+    let name = "#{recording_dir}/#{int_of_float(time())}.#{ext}"
+    logger_file := name
+    name
+  end
+
+  def finished(closed) =
+    if closed == logger_file() then logger_file := "" end
+    let target = "#{dir}/#{path.basename(closed)}"
+    try
+      file.move(closed, target)
+      log.important(label="logger", "Finished #{target}")
+    catch err do
+      log.severe(
+        label="logger",
+        "Cannot move #{closed} to #{target}: #{err.message}"
+      )
+    end
+  end
+
+  let writer =
+    output.file(
+      id="logger",
+      register_telnet=false,
+      start=logger_wanted(),
+      # A new file at the top of every hour. The delay keeps it to one.
+      reopen_when={0m0s},
+      reopen_delay=5.0,
+      reopen_on_error=fun (err) ->
+        begin
+          logger_error :=
+            null.case(
+              err,
+              fun () -> "write error",
+              fun (err) -> "#{error.kind(err)}: #{error.message(err)}"
+            )
+          log.severe(label="logger", "#{logger_error()}; retrying in 10s")
+          10.0
+        end,
+      on_close=finished,
+      format,
+      file_name,
+      logger_source
+    )
+  writer.on_start(
+    synchronous=true,
+    fun () ->
+      begin
+        logger_error := ""
+        log.important(label="logger", "Recording to #{dir}")
+      end
+  )
+  writer.on_stop(
+    synchronous=true,
+    fun () -> log.important(label="logger", "Recording stopped")
+  )
+
+  def apply() =
+    if
+      logger_wanted() and not writer.is_started()
+    then
+      writer.start()
+    elsif
+      not logger_wanted() and writer.is_started()
+    then
+      writer.stop()
+    end
+  end
+  logger_apply := apply
+  logger_is_recording := fun () -> writer.is_started()
+end
+
+def logger_status() =
+  let is_recording = logger_is_recording()
+  {
+    enabled = logger_enabled(),
+    recording = is_recording(),
+    file = if logger_file() == "" then "" else path.basename(logger_file()) end,
+    error = logger_error()
+  }
+end
+
+# ---------------------------------------------------------------------------
 # Local control API (127.0.0.1 only, used by the engine)
 # ---------------------------------------------------------------------------
 
@@ -604,6 +726,7 @@ def start_control_api(radio) =
       program = radio.levels(),
       icecast = list.map(fun (provider) -> provider(), icecast_status_providers()),
       hls = hls_status(),
+      logger = logger_status(),
       now_playing = now_playing()
     }
   end
@@ -620,7 +743,7 @@ def start_control_api(radio) =
     fun (_, res) -> res.json(compact=true, snapshot())
   )
 
-  # {"silence_enabled":true,"threshold_db":-45,"max_silence":15,"min_audio":5,"forced":""}
+  # {"silence_enabled":true,"threshold_db":-45,"max_silence":15,"min_audio":5,"forced":"","logger":false}
   harbor.http.register(
     port=HTTP_PORT,
     method="POST",
@@ -635,7 +758,8 @@ def start_control_api(radio) =
             threshold_db: float,
             max_silence: float,
             min_audio: float,
-            forced: string
+            forced: string,
+            logger: bool?
           }
         ) = read_body(req)
         if
@@ -655,6 +779,13 @@ def start_control_api(radio) =
             log.important(label="program", "source selection: #{selection}")
           end
           forced_source := body.forced
+          if
+            null.defined(body.logger)
+          then
+            logger_wanted := null.get(body.logger)
+            let apply_logger = logger_apply()
+            apply_logger()
+          end
           reply(res, 200, "ok")
         end
       catch err : [error.json] do

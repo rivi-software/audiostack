@@ -13,6 +13,7 @@ import {
 } from '@audiostack/shared';
 import { config, VERSION } from './config.ts';
 import { FallbackCopies } from './copies.ts';
+import { LoggerUploader } from './logger.ts';
 import { StationProcess } from './process.ts';
 
 type Action = ApplyResult['results'][number]['action'];
@@ -68,6 +69,10 @@ export class Engine {
   private controllerSpoke = false;
   private polling = false;
   private readonly copies = new FallbackCopies();
+  private readonly logger = new LoggerUploader(
+    () => this.desired.stations,
+    (id) => this.procs.get(id)?.live?.logger,
+  );
 
   private get statePath(): string {
     return join(config.dataDir, 'state.json');
@@ -92,8 +97,10 @@ export class Engine {
   async prepare(): Promise<void> {
     await mkdir(join(config.dataDir, 'stations'), { recursive: true });
     await mkdir(config.hlsDir, { recursive: true });
+    await this.logger.prepare();
     this.liquidsoapVersion = await this.readLiquidsoapVersion();
     setInterval(() => void this.pollAll(), 1000);
+    this.logger.start();
   }
 
   /**
@@ -166,6 +173,7 @@ export class Engine {
       runtimePath: join(this.stationDir(station.id), 'runtime.json'),
       hlsDir: this.hlsDir(station.id),
       fallbackPath: join(config.mediaDir, fallbackRelativePath(station.id)),
+      loggerDir: this.logger.dir(station.id),
       icecast: this.desired.icecast,
     });
   }
@@ -230,6 +238,7 @@ export class Engine {
       }),
     );
     results.push(...outcomes);
+    await this.logger.prune(wanted);
     await this.persist();
     this.copies.sync(state.stations);
     return { revision: state.revision, results };
@@ -334,6 +343,7 @@ export class Engine {
         snapshot.state = 'invalid';
         snapshot.error = refused.error;
       }
+      snapshot.logger = this.logger.status(station);
       return snapshot;
     });
     return {

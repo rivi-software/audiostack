@@ -29,6 +29,7 @@ interface RawStatus {
   program: { rms: RawLevel; peak: RawLevel };
   icecast: { stream_id: string; mount: string; connected: boolean }[];
   hls: { enabled: boolean; error: string; last_update_age: number | null; variants: string[] };
+  logger?: { enabled: boolean; recording: boolean; file: string; error: string };
   now_playing: { title: string; artist: string };
 }
 
@@ -76,6 +77,7 @@ function toLive(raw: RawStatus): LiveStatus {
     program: { rms: level(raw.program.rms), peak: level(raw.program.peak) },
     icecast: raw.icecast.map((o) => ({ streamId: o.stream_id, mount: o.mount, connected: o.connected })),
     hls: { enabled: raw.hls.enabled, lastUpdateAgeSec: raw.hls.last_update_age, variants: raw.hls.variants },
+    ...(raw.logger?.enabled ? { logger: { recording: raw.logger.recording, file: raw.logger.file, error: raw.logger.error } } : {}),
     nowPlaying: raw.now_playing.title ? raw.now_playing : null,
   };
 }
