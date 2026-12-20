@@ -157,6 +157,9 @@ func TestInputArgs(t *testing.T) {
 		{"avfoundation:uid:BlackHole2ch_UID", []string{"-f", "avfoundation", "-audio_device_id", "uid:BlackHole2ch_UID", "-i", "none:"}},
 		{"pulse:alsa_input.x", []string{"-f", "pulse", "-i", "alsa_input.x"}},
 		{"alsa:hw:1,0", []string{"-f", "alsa", "-i", "hw:1,0"}},
+		{"alsa:default", []string{"-f", "alsa", "-i", "default"}},
+		{"alsa:plughw:CARD=USB,DEV=0", []string{"-f", "alsa", "-i", "plughw:CARD=USB,DEV=0"}},
+		{"pulse:alsa_input.pci-0000_00_1f.3.analog-stereo", []string{"-f", "pulse", "-i", "alsa_input.pci-0000_00_1f.3.analog-stereo"}},
 	}
 	for _, c := range cases {
 		got, ok := InputArgs(c.id)
@@ -164,7 +167,9 @@ func TestInputArgs(t *testing.T) {
 			t.Errorf("%s: got %q ok=%v\nwant %q", c.id, got, ok, c.want)
 		}
 	}
-	for _, bad := range []string{"", "nonsense", "dshow:", "wasapi:x"} {
+	for _, bad := range []string{"", "nonsense", "dshow:", "wasapi:x",
+		"alsa:file:FILE=/home/a/.bashrc", "alsa:file:'/tmp/x'", "alsa:|touch /tmp/x", "alsa:hw:1,0 extra",
+		"pulse:a b", "pulse:x'y"} {
 		if _, ok := InputArgs(bad); ok {
 			t.Errorf("%q should not be accepted", bad)
 		}

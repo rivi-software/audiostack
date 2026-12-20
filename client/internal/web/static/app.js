@@ -421,6 +421,9 @@
     field("recordEnabled").checked = !!c.recordEnabled;
     field("recordDir").value = c.recordDir || "";
     field("recordDir").placeholder = state.defaultRecordDir;
+    // The service records as SYSTEM: only an administrator picks the folder.
+    field("recordDir").disabled = state.mode === "service";
+    field("recordDir").title = state.mode === "service" ? "An administrator sets this in config.json while the service is installed." : "";
     field("recordFormat").value = c.recordFormat;
     const seg = field("recordSegmentMinutes");
     if (![...seg.options].some((o) => o.value === String(c.recordSegmentMinutes))) {

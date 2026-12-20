@@ -37,11 +37,31 @@ export function invalid(error: ZodError): HttpError {
   return new HttpError(400, first ? `${first[0] ? `${first[0]}: ` : ''}${first[1]}` : 'Invalid request', fields);
 }
 
+/** Largest JSON body. Only the emergency file upload needs more. */
+export const MAX_JSON_BYTES = 1024 * 1024;
+
+/** The whole request body, refused with 413 as soon as it passes `limit` bytes. */
+export async function readBody(req: Request, limit: number): Promise<Uint8Array> {
+  const tooLarge = () => new HttpError(413, `The request body is larger than ${Math.round(limit / 1024)} KB`);
+  const declared = Number(req.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) throw tooLarge();
+  if (!req.body) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of req.body) {
+    size += chunk.byteLength;
+    if (size > limit) throw tooLarge();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 export async function readJson(req: Request): Promise<unknown> {
   const type = req.headers.get('content-type') ?? '';
   if (!type.includes('application/json')) throw new HttpError(415, 'Expected a JSON body');
+  const body = await readBody(req, MAX_JSON_BYTES);
   try {
-    return await req.json();
+    return JSON.parse(new TextDecoder().decode(body));
   } catch {
     throw new HttpError(400, 'The request body is not valid JSON');
   }

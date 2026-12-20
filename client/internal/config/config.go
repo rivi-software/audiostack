@@ -384,20 +384,50 @@ func Load(path string) (cfg Config, found bool, err error) {
 // Save writes the config through a temporary file, so a crash never leaves a
 // half-written config behind. The file holds the passphrase, so it is not
 // world-readable where the OS supports that.
+//
+// An administrator may run "import" in a folder that other users can change
+// (the Windows settings folder without the service). So the folder must be a
+// real folder and stay the same one while we work (holdDir), every file is
+// opened inside it (os.Root does not follow a link out of it), and the
+// temporary file is always new: a planted link or hard link there is removed
+// first, never written through.
 func Save(path string, cfg Config) error {
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+	release, err := holdDir(dir)
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
+	defer release()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+
+	tmp := name + ".tmp"
+	if err := root.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(data, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, name)
+	}
+	if err != nil {
+		root.Remove(tmp)
 		return err
 	}
 	return nil

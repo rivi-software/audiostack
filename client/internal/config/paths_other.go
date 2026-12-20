@@ -8,11 +8,14 @@ import (
 	"runtime"
 )
 
-// Dir is the per-user config folder on macOS and Linux.
+// Dir is the per-user config folder on macOS and Linux. It is "" when the
+// system names no such folder (no HOME, for example). There is no fallback to
+// the shared temporary folder: another user could create the folder there
+// first and supply or read the settings.
 func Dir() string {
 	base, err := os.UserConfigDir()
 	if err != nil || base == "" {
-		base = os.TempDir()
+		return ""
 	}
 	return filepath.Join(base, "audiostack-link")
 }

@@ -32,7 +32,7 @@ AudioStack-Link-Setup-1.2.0.exe /S              the program
 AudioStack-Link-Setup-1.2.0.exe /S /SERVICE     the program and the Windows service
 ```
 
-Follow it with `audiostack-link.exe import` (see [Command line](#command-line)) to load the server settings.
+Follow it with `audiostack-link.exe import` (see [Command line](#command-line)) to load the server settings. With the service, run `import` from the same administrator terminal: only administrators may change the settings file then.
 
 ### On a Mac
 
@@ -212,7 +212,10 @@ For anything else, the **Log** on the settings page shows what ffmpeg said.
 
 - The settings page has no login. It only listens on this computer (`127.0.0.1`). It refuses requests that come from other web sites open in your browser.
 - The passphrase is stored in `config.json` in readable form. The page never shows it again after saving. Anyone who can read that file, or see the process list of this PC, can read the passphrase. Treat the studio PC accordingly.
-- After `install`, every user of the PC may change the settings folder. The service and the tray program share it.
+- While the service is installed, only SYSTEM and Administrators may change the settings folder; other users can read it. The service runs as SYSTEM and writes there, so a folder that users could change would let them take over the PC. Change the settings on the settings page, or run `import` from a terminal opened with **Run as administrator**. `uninstall` lets every user change the folder again, for the tray program. For the same reason the settings page cannot change the recording folder while the service is installed: an administrator sets `recordDir` in `config.json`.
+- The service refuses to install when users who are not administrators can change the program folder, `audiostack-link.exe` or `ffmpeg.exe`: it runs them as SYSTEM. Program Files, the default, is fine. A folder made directly under `C:\` is not, unless you change its permissions.
+- On Linux and macOS the settings are in the user's config folder. When the system names none (no `HOME`), give the file with `-config`.
+- On Linux only plain capture devices are accepted as an ALSA device (`default`, `hw:1,0`, `plughw:CARD=...,DEV=0` and the like), not other ALSA plugins.
 - Audio is encrypted on the way to the server (AES, from the passphrase). The safety recordings are not encrypted: they are plain audio files.
 
 ## Build from source

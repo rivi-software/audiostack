@@ -4,10 +4,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"audiostack-link/internal/config"
@@ -39,7 +41,11 @@ func run(args []string) int {
 
 	var opts options
 	fs := flag.NewFlagSet("audiostack-link", flag.ContinueOnError)
-	fs.StringVar(&opts.configPath, "config", filepath.Join(config.Dir(), "config.json"), "path of the settings file")
+	defaultConfig := ""
+	if dir := config.Dir(); dir != "" {
+		defaultConfig = filepath.Join(dir, "config.json")
+	}
+	fs.StringVar(&opts.configPath, "config", defaultConfig, "path of the settings file")
 	fs.StringVar(&opts.listen, "listen", "", "address of the settings page, loopback only (default "+config.DefaultListenAddr+")")
 	fs.BoolVar(&opts.noAutoStart, "no-autostart", false, "do not start streaming at launch, whatever the settings say")
 	fs.BoolVar(&opts.autoStarted, "autostarted", false, "started by Windows at sign-in: do not open the settings page")
@@ -83,6 +89,11 @@ func run(args []string) int {
 		return 2
 	}
 
+	if opts.configPath == "" && needsConfig(command) {
+		fmt.Fprintln(os.Stderr, "Cannot find a folder for the settings: this system names no config folder for this user (is HOME set?). Give one with -config <path>.")
+		return 2
+	}
+
 	switch command {
 	case "":
 		return runDefault(opts)
@@ -106,6 +117,15 @@ func run(args []string) int {
 	fmt.Fprintf(os.Stderr, "Unknown command %q.\n\n", command)
 	usage(fs)
 	return 2
+}
+
+// needsConfig reports whether the command reads or writes the settings file.
+func needsConfig(command string) bool {
+	switch command {
+	case "", "run", "install", "import":
+		return true
+	}
+	return false
 }
 
 func isCommand(word string) bool {
@@ -163,6 +183,9 @@ func importCommand(opts options, args []string) int {
 	cfg.Normalize()
 	if err := config.Save(opts.configPath, cfg); err != nil {
 		fmt.Fprintln(os.Stderr, "Cannot save the settings:", err)
+		if errors.Is(err, os.ErrPermission) && runtime.GOOS == "windows" {
+			fmt.Fprintln(os.Stderr, "With the service installed, only administrators can change the settings file. Run the terminal as administrator, or use the settings page.")
+		}
 		return 1
 	}
 	fmt.Printf("Imported %s into %s.\n", cfg.Target(), opts.configPath)

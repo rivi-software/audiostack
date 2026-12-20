@@ -275,6 +275,11 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, err := s.Store.Update(func(c *config.Config) error {
+		// The service writes and deletes recordings as SYSTEM, and this page
+		// has no login: a user must not choose the folder where that happens.
+		if p.RecordDir != nil && s.Platform.Mode() == "service" && strings.TrimSpace(*p.RecordDir) != c.RecordDir {
+			return fmt.Errorf("the recording folder cannot be changed here while the service is installed; an administrator can set recordDir in %s", config.Dir())
+		}
 		setStr(&c.Name, p.Name)
 		setStr(&c.Host, p.Host)
 		setInt(&c.Port, p.Port)

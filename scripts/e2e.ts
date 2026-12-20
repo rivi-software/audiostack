@@ -7,7 +7,7 @@
 // (an ffmpeg container sending SRT), listeners (HTTP clients on Icecast and
 // HLS), PostHog and an alert webhook (a local HTTP server that records what it
 // receives).
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import type {
   CurrentListener,
   EventRecord,
@@ -217,10 +217,14 @@ try {
   section('Login and first-run setup');
   check('fresh install asks for setup', (await api('GET', '/api/session')).data.setupRequired === true);
   check('API needs a login', (await api('GET', '/api/stations')).status === 401);
-  check('weak password is refused', (await api('POST', '/api/setup', { username: 'admin', password: 'short' })).status === 400);
-  const setup = await api('POST', '/api/setup', { username: 'admin', password: 'correct-horse-battery' });
+  // dev-up.sh sets no SETUP_CODE, so the controller made one in its data folder.
+  const setupCode = readFileSync(`${root}.dev/server-data/setup-code`, 'utf8').trim();
+  check('setup asks for the generated setup code', (await api('GET', '/api/session')).data.setupCodeRequired === true);
+  check('setup without the code is refused', (await api('POST', '/api/setup', { username: 'admin', password: 'correct-horse-battery' })).status === 403);
+  check('weak password is refused', (await api('POST', '/api/setup', { setupCode, username: 'admin', password: 'short' })).status === 400);
+  const setup = await api('POST', '/api/setup', { setupCode, username: 'admin', password: 'correct-horse-battery' });
   check('admin account created and logged in', setup.status === 200 && setup.data.user?.username === 'admin' && cookie !== '');
-  check('setup cannot be repeated', (await api('POST', '/api/setup', { username: 'evil', password: 'correct-horse-battery' })).status === 409);
+  check('setup cannot be repeated', (await api('POST', '/api/setup', { setupCode, username: 'evil', password: 'correct-horse-battery' })).status === 409);
   const savedCookie = cookie;
   cookie = '';
   check('wrong password is refused', (await api('POST', '/api/login', { username: 'admin', password: 'wrong-password-1' })).status === 401);
@@ -464,10 +468,17 @@ try {
       body: JSON.stringify({ title: 'From playout' }),
     });
   check('public now-playing endpoint needs the station token', (await publicMeta('wrong')).status === 401 && (await publicMeta(station.metadataToken)).status === 200);
+  const rotated = (await api('POST', `/api/stations/${station.id}/metadata-token`, {})).data as Station;
+  check(
+    'a new now-playing token replaces the old one',
+    rotated.metadataToken !== station.metadataToken && (await publicMeta(station.metadataToken)).status === 401 && (await publicMeta(rotated.metadataToken)).status === 200,
+  );
+  station.metadataToken = rotated.metadataToken;
   const logs = (await api('GET', `/api/stations/${station.id}/logs`)).data as { lines: string[] };
   check('station log is available', logs.lines.length > 10);
   const script = (await api('GET', `/api/stations/${station.id}/script`)).data as string;
   check('generated script is available', typeof script === 'string' && script.includes('create_radio'));
+  check('generated script hides the passphrases', !script.includes(main.passphrase) && script.includes('<hidden>'));
   const clientConfig = await api('GET', `/api/stations/${station.id}/inputs/${main.id}/client-config`);
   check('client config for AudioStack Link', clientConfig.data.audiostack === 1 && clientConfig.data.port === main.port && clientConfig.data.passphrase === main.passphrase && /attachment/.test(clientConfig.res.headers.get('content-disposition') ?? ''));
 

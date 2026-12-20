@@ -17,9 +17,21 @@
 	# Caddy would redirect every HTTP request to HTTPS. Streams must stay
 	# reachable over plain HTTP, so redirects are written out below instead.
 	auto_https disable_redirects
+	# No admin API. With host networking its default address,
+	# localhost:2019, would be the loopback of the host, with no login.
+	# Nothing reloads Caddy through it: a new configuration means a restart.
+	admin off
 }
 
 (streams) {
+	# Only listening goes through here. Icecast's admin pages and source
+	# connections (PUT, SOURCE) are for the engine and the controller, which
+	# reach Icecast directly on the container network.
+	@notListening expression path('/admin', '/admin/*') || !method('GET', 'HEAD', 'OPTIONS')
+	handle @notListening {
+		respond 403
+	}
+
 	# HLS playlists and segments come from the engine.
 	@hls path /hls/*
 	handle @hls {

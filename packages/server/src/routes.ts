@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import {
   FALLBACK_SOURCE,
+  newId,
   srtUrl,
   type ClientConfig,
   type CreateStationRequest,
@@ -16,11 +17,15 @@ import { applyAll } from './apply.ts';
 import {
   checkSetupCode,
   createUser,
+  currentUser,
   deleteUser,
   endSession,
+  forgetSetupCode,
+  getUser,
   listUsers,
   login,
   setPassword,
+  setupCode,
   startSession,
   userCount,
   validateCredentials,
@@ -34,7 +39,17 @@ import { HttpError, json, readJson, Router, type RequestContext } from './http.t
 import { monitor } from './monitor.ts';
 import { posthog } from './posthog.ts';
 import { getSettings, saveSettings } from './settings.ts';
-import { createStation, deleteStation, findStationBySlug, getStation, listStations, setStationFallback, updateStation, usedSrtPorts } from './stations.ts';
+import {
+  createStation,
+  deleteStation,
+  findStationBySlug,
+  getStation,
+  listStations,
+  setStationFallback,
+  setStationMetadataToken,
+  updateStation,
+  usedSrtPorts,
+} from './stations.ts';
 
 export interface Context extends RequestContext {
   user: User | null;
@@ -45,6 +60,16 @@ export const router = new Router<Context>();
 /** Routes that work without a login. */
 export function isPublicRoute(pathname: string): boolean {
   return ['/api/session', '/api/setup', '/api/login', '/api/logout'].includes(pathname) || pathname.startsWith('/api/public/');
+}
+
+/** Replace each secret in `text` with a placeholder. */
+export function redact(text: string, secrets: string[]): string {
+  let out = text;
+  // Longest first, so a secret that contains another is hidden whole.
+  for (const secret of [...new Set(secrets)].filter((v) => v.length >= 4).sort((a, b) => b.length - a.length)) {
+    out = out.split(secret).join('<hidden>');
+  }
+  return out;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -84,7 +109,7 @@ function publicAddresses(ctx: Context): { publicStreamUrl: string; srtHost: stri
 
 function sessionInfo(user: User | null): SessionInfo {
   const setupRequired = userCount() === 0;
-  return { user, setupRequired, setupCodeRequired: setupRequired && config.setupCode !== '' };
+  return { user, setupRequired, setupCodeRequired: setupRequired && setupCode() !== '' };
 }
 
 router.add('GET', '/api/session', (ctx) => json(sessionInfo(ctx.user)));
@@ -92,9 +117,10 @@ router.add('GET', '/api/session', (ctx) => json(sessionInfo(ctx.user)));
 router.add('POST', '/api/setup', async (ctx) => {
   if (userCount() > 0) throw new HttpError(409, 'Setup is already done. Log in instead.');
   const body = object(await readJson(ctx.req));
-  checkSetupCode(config.setupCode, body.setupCode, ctx.ip);
+  checkSetupCode(setupCode(), body.setupCode, ctx.ip);
   const { username, password } = validateCredentials(body.username, body.password);
-  const user = await createUser(username, password);
+  const user = await createUser(username, password, { firstOnly: true });
+  forgetSetupCode();
   recordEvent(null, 'info', 'setup', `Admin account "${user.username}" created`);
   return json(sessionInfo(user), 200, { 'Set-Cookie': startSession(user.id, ctx.secure) });
 });
@@ -102,8 +128,10 @@ router.add('POST', '/api/setup', async (ctx) => {
 router.add('POST', '/api/login', async (ctx) => {
   const body = object(await readJson(ctx.req));
   if (typeof body.username !== 'string' || typeof body.password !== 'string') throw new HttpError(400, 'Enter your user name and password');
-  const user = await login(body.username.trim(), body.password, ctx.ip);
-  return json(sessionInfo(user), 200, { 'Set-Cookie': startSession(user.id, ctx.secure) });
+  const { user, passwordHash } = await login(body.username.trim(), body.password, ctx.ip);
+  const cookie = startSession(user.id, ctx.secure, passwordHash);
+  recordEvent(null, 'info', 'login', `"${user.username}" logged in from ${ctx.ip}`);
+  return json(sessionInfo(user), 200, { 'Set-Cookie': cookie });
 });
 
 router.add('POST', '/api/logout', (ctx) => json({ ok: true }, 200, { 'Set-Cookie': endSession(ctx.req, ctx.secure) }));
@@ -139,6 +167,12 @@ router.add('GET', '/api/live', (ctx) => {
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       const send = (snapshot: unknown) => {
+        // The session may end while the stream is open: signed out, password
+        // changed or account removed. Then the stream ends too.
+        if (!currentUser(ctx.req)) {
+          stop();
+          return;
+        }
         try {
           controller.enqueue(encoder.encode(`data: ${JSON.stringify(snapshot)}\n\n`));
         } catch {
@@ -208,9 +242,14 @@ router.add('POST', '/api/stations/:id/fallback', async (ctx) => {
   const form = await ctx.req.formData().catch(() => null);
   const file = form?.get('file');
   if (!(file instanceof File)) throw new HttpError(400, 'Upload the audio file as form field "file"');
-  const fallback = await storeFallback(station.id, file);
+  // Converting can take minutes. Before the new file goes on air, the
+  // uploader must still be logged in and the station must still exist.
+  const fallback = await storeFallback(station.id, file, () => {
+    if (!currentUser(ctx.req)) throw new HttpError(401, 'Your session ended during the upload. The emergency file was not changed.');
+    getStation(station.id);
+  });
   const updated = setStationFallback(station.id, fallback);
-  recordEvent(station.id, 'info', 'fallback_changed', `Emergency file replaced with "${fallback.name}" (${Math.round(fallback.durationSec)} s)`);
+  recordEvent(station.id, 'info', 'fallback_changed', `Emergency file replaced with "${fallback.name}" (${Math.round(fallback.durationSec)} s) by ${ctx.user?.username ?? 'unknown'}`);
   // Pushing the new version makes the engine redo the copies for Icecast;
   // the running station only has to drop its prepared copy of the old file.
   await applyAll();
@@ -290,6 +329,20 @@ router.add('POST', '/api/public/stations/:slug/metadata', async (ctx) => {
   return pushMetadata(station, await readJson(ctx.req));
 });
 
+// A new token for playout systems; the old one stops working at once.
+// `{ "enabled": false }` turns the public endpoint off for this station.
+router.add('POST', '/api/stations/:id/metadata-token', async (ctx) => {
+  const enabled = object(await readJson(ctx.req)).enabled !== false;
+  const station = setStationMetadataToken(ctx.params.id ?? '', enabled ? newId(24) : '');
+  recordEvent(
+    station.id,
+    'info',
+    'metadata_token_changed',
+    `Now-playing token ${enabled ? 'replaced' : 'turned off'} by ${ctx.user?.username ?? 'unknown'}`,
+  );
+  return json(station);
+});
+
 router.add('GET', '/api/stations/:id/logs', async (ctx) => {
   const station = getStation(ctx.params.id ?? '');
   return json(await viaEngine(() => engine.logs(station.id)));
@@ -298,8 +351,10 @@ router.add('GET', '/api/stations/:id/logs', async (ctx) => {
 router.add('GET', '/api/stations/:id/script', async (ctx) => {
   const station = getStation(ctx.params.id ?? '');
   const script = await viaEngine(() => engine.script(station.id));
-  // The script holds the SRT passphrases and the Icecast source password in clear text.
-  return new Response(script, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
+  // The script holds the SRT passphrases and the Icecast passwords in clear
+  // text. The page is for reading the logic, not for copying credentials.
+  const secrets = [config.icecast.sourcePassword, config.icecast.relayPassword, config.icecast.adminPassword, ...station.inputs.map((i) => i.passphrase)];
+  return new Response(redact(script, secrets), { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } });
 });
 
 router.add('GET', '/api/stations/:id/inputs/:inputId/client-config', (ctx) => {
@@ -382,8 +437,9 @@ router.add('POST', '/api/users', async (ctx) => {
 router.add('DELETE', '/api/users/:id', (ctx) => {
   const id = Number(ctx.params.id);
   if (id === ctx.user?.id) throw new HttpError(409, 'You cannot remove the account you are logged in with');
+  const target = getUser(id);
   deleteUser(id);
-  recordEvent(null, 'info', 'user_deleted', `An account was removed by ${ctx.user?.username ?? 'unknown'}`);
+  recordEvent(null, 'info', 'user_deleted', `Account "${target?.username ?? `#${id}`}" removed by ${ctx.user?.username ?? 'unknown'}`);
   return json({ ok: true });
 });
 
@@ -391,7 +447,15 @@ router.add('PUT', '/api/users/:id/password', async (ctx) => {
   const body = object(await readJson(ctx.req));
   const id = Number(ctx.params.id);
   // Changing a password signs that account out everywhere.
+  const target = getUser(id);
   await setPassword(id, validatePassword(body.password));
+  const by = ctx.user?.username ?? 'unknown';
+  recordEvent(
+    null,
+    'info',
+    'password_changed',
+    id === ctx.user?.id ? `"${by}" changed their own password` : `Password of "${target?.username ?? `#${id}`}" changed by ${by}`,
+  );
   // Whoever changed their own password stays logged in here.
   const headers = id === ctx.user?.id ? { 'Set-Cookie': startSession(id, ctx.secure) } : undefined;
   return json({ ok: true }, 200, headers);

@@ -550,7 +550,7 @@ async function handleApi(req: Request, path: string, url: URL): Promise<Response
   const publicMeta = /^\/public\/stations\/([^/]+)\/metadata$/.exec(path);
   if (publicMeta && method === 'POST') {
     const station = stations.find((s) => s.slug === publicMeta[1]);
-    if (!station || req.headers.get('authorization') !== `Bearer ${station.metadataToken}`) return fail(401, 'Bad or missing token.');
+    if (!station || !station.metadataToken || req.headers.get('authorization') !== `Bearer ${station.metadataToken}`) return fail(401, 'Bad or missing token.');
     const data = await body<{ title?: string; artist?: string }>(req);
     if (!data?.title) return fail(400, 'Missing title.');
     nowPlaying.set(station.id, { title: data.title, artist: data.artist ?? '' });
@@ -737,6 +737,12 @@ async function handleApi(req: Request, path: string, url: URL): Promise<Response
       if (!data?.title) return fail(400, 'Missing title.', { title: 'Enter a title.' });
       nowPlaying.set(station.id, { title: data.title, artist: data.artist ?? '' });
       return ok();
+    }
+    if (rest === '/metadata-token' && method === 'POST') {
+      const data = await body<{ enabled?: boolean }>(req);
+      station.metadataToken = data?.enabled === false ? '' : newId(24);
+      addEvent(station.id, 'info', 'metadata_token_changed', `Now-playing token ${station.metadataToken ? 'replaced' : 'turned off'} by ${user.username}.`);
+      return json(station);
     }
     if (rest === '/posthog/test' && method === 'POST') {
       await Bun.sleep(500);

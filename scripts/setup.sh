@@ -24,7 +24,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# .env holds secrets: create it readable by its owner only, and close an
+# existing one before any secret goes in.
+umask 077
 [ -f .env ] || cp .env.example .env
+chmod 600 .env
 
 # Value of KEY in .env ("" when missing or empty).
 get() {

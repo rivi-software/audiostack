@@ -70,7 +70,13 @@ json() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval
 api() {
   local method=$1 path=$2 data=${3:-}
   local args=(-X "$method" -b "$JAR" -c "$JAR" -o "$WORK/body" -w '%{http_code}')
-  [ -n "$data" ] && args+=(-H 'Content-Type: application/json' -d "$data")
+  # The body goes through a file in the private $WORK folder, not curl's
+  # command line, which other users of the machine can read: it can hold the
+  # admin password and the setup code.
+  if [ -n "$data" ]; then
+    printf '%s' "$data" > "$WORK/request"
+    args+=(-H 'Content-Type: application/json' --data-binary "@$WORK/request")
+  fi
   "${CURL[@]}" "${args[@]}" "$DASHBOARD/api$path"
 }
 
@@ -94,6 +100,8 @@ check "dashboard answers over HTTPS" "$status" 200
 check "fresh installation asks for setup" "$(json "$WORK/body" 'd["setupRequired"]')" True
 check "stream host does not serve the dashboard API" "$("${CURL[@]}" -o /dev/null -w '%{http_code}' "$STREAM/api/session")" 404
 check "Icecast answers on the stream host" "$("${CURL[@]}" -o /dev/null -w '%{http_code}' "$STREAM/status.xsl")" 200
+check "Icecast admin pages are not served on the stream host" "$("${CURL[@]}" -o /dev/null -w '%{http_code}' "$STREAM/admin/stats")" 403
+check "source connections are refused on the stream host" "$("${CURL[@]}" -o /dev/null -w '%{http_code}' -X PUT --data-binary x "$STREAM/smoke-test-source")" 403
 check "streams are also reachable over plain HTTP" "$("${CURL[@]}" -o /dev/null -w '%{http_code}' "${STREAM/https:/http:}/status.xsl")" 200
 if [ "$INSECURE" -eq 0 ]; then
   issuer=$("${CURL[@]}" -v -o /dev/null "$STREAM/status.xsl" 2>&1 | sed -n 's/^\*  issuer: //p' | head -1)

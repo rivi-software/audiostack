@@ -49,6 +49,12 @@ sha256() {
 # shellcheck source=ffmpeg.env
 . installer/ffmpeg.env
 zip="$CACHE/$FFMPEG_SHA256.zip"
+# The cache can come from another CI run, so a cached zip is checked like a
+# download. A zip that does not match is thrown away and downloaded again.
+if [ -f "$zip" ] && [ "$(sha256 "$zip")" != "$FFMPEG_SHA256" ]; then
+  echo "The cached ${zip##*/} does not match installer/ffmpeg.env; downloading it again."
+  rm -f "$zip"
+fi
 if [ ! -f "$zip" ]; then
   mkdir -p "$CACHE"
   echo "Downloading ${FFMPEG_URL##*/}"

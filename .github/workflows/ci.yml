@@ -46,6 +46,12 @@ jobs:
         with:
           go-version: "1.27"
           cache-dependency-path: client/go.sum
+          # The files of a push to main and of a release must not come from a
+          # cache that a pull request run, perhaps from a fork, could have
+          # written. Only pull requests use the Go cache.
+          cache: ${{ github.event_name == 'pull_request' }}
+      - name: Check the downloaded modules against go.sum
+        run: go mod download && go mod verify
       - name: Formatting
         run: |
           files="$(gofmt -l .)"
@@ -63,6 +69,7 @@ jobs:
         run: go test -race ./...
       - name: Install NSIS, which makes the Windows installer
         run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+      # installer/build.sh checks the SHA-256 of the cached zip on every run.
       - name: Cache the ffmpeg that goes into the installer
         uses: actions/cache@v6
         with:
