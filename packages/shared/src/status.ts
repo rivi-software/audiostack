@@ -36,6 +36,37 @@ export interface IcecastOutputStatus {
   connected: boolean;
 }
 
+/** The audio logger inside the station process. */
+export interface LoggerOutputStatus {
+  recording: boolean;
+  /** File being written now, "" when none. */
+  file: string;
+  /** Last write error, "" when writing works. */
+  error: string;
+}
+
+/** The audio logger of one station: recording, and uploads to object storage. */
+export interface LoggerStatus {
+  /** Storage is set up, so the station script has a logger. */
+  configured: boolean;
+  recording: boolean;
+  /** Last write error of the recorder, "" when writing works. */
+  writeError: string;
+  /** Finished files on the engine's disk, waiting for upload. */
+  pendingFiles: number;
+  pendingBytes: number;
+  /** Uploaded since the engine started. */
+  uploadedFiles: number;
+  lastUploadAt: string | null;
+  /** Object key of the last upload. */
+  lastUploadKey: string | null;
+  /** Null once an upload works again. */
+  lastError: string | null;
+  lastErrorAt: string | null;
+  /** Files deleted without upload because the backlog on disk grew too large, since the engine started. */
+  droppedFiles: number;
+}
+
 export interface HlsOutputStatus {
   enabled: boolean;
   /** Seconds since a playlist was last written. Null before the first write. */
@@ -60,6 +91,8 @@ export interface LiveStatus {
   program: { rms: StereoLevel; peak: StereoLevel };
   icecast: IcecastOutputStatus[];
   hls: HlsOutputStatus;
+  /** Missing from engines older than the logger. */
+  logger?: LoggerOutputStatus;
   nowPlaying: { title: string; artist: string } | null;
 }
 
@@ -93,6 +126,8 @@ export interface StationRuntime {
    * counted since the engine started. Missing from engines older than the limit.
    */
   refusedListeners?: number;
+  /** Missing from engines older than the logger. */
+  logger?: LoggerStatus;
 }
 
 /** Desired state the controller pushes to the engine. */

@@ -6,6 +6,7 @@ A streaming stack for radio stations. Studios send audio over SRT; the server ke
 - Automatic failover: when a studio goes silent or its connection drops, the next input takes over, and after that an emergency file.
 - Icecast streams in MP3, AAC-LC, HE-AAC v1/v2, Opus, Ogg Vorbis and FLAC. HLS in AAC, HE-AAC, MP3 and FLAC, as one adaptive playlist per station.
 - A listener limit per station, counted over Icecast and HLS together.
+- An optional audio logger per station: one file per hour, uploaded to S3-compatible object storage.
 - HTTPS everywhere, with certificates that renew by themselves.
 - A program for the studio computer, [AudioStack Link](client/README.md), that sends a sound card to the server, keeps a safety recording, and shows how well the line holds up. It comes as one installer for Windows and as a menu bar app for macOS.
 
@@ -108,8 +109,8 @@ What a change costs:
 
 | Change | Effect |
 | --- | --- |
-| Silence settings, listener limits, PostHog settings, choosing a source by hand, replacing the emergency file | Applied live. Nothing is interrupted. |
-| Inputs, streams, station name | That station restarts, which takes a few seconds. Other stations are not touched. |
+| Silence settings, listener limits, PostHog settings, choosing a source by hand, replacing the emergency file, logger on or off, logger storage | Applied live. Nothing is interrupted. |
+| Inputs, streams, station name, logger format, setting up or removing logger storage | That station restarts, which takes a few seconds. Other stations are not touched. |
 
 During a restart, listeners on MP3 and AAC mounts stay connected: Icecast plays them a copy of the emergency file and moves them back when the station returns.
 
@@ -131,6 +132,26 @@ Listeners are anonymous. Their id is a salted hash of address and player, and no
 PostHog used to be one setting for the whole installation. An update from such a version copies that setting to every station that exists, so nothing stops sending.
 
 Useful insights to build in PostHog: the average of `listeners` on `listeners_snapshot` over time (concurrent listeners), the sum of `duration_seconds` on `listener_session_ended` (listening hours), and unique users on `listener_session_started` broken down by `player`, `codec` or country.
+
+### Audio logger
+
+The logger records what a station sends out, in one file per clock hour, and uploads each finished hour to S3-compatible object storage: AWS S3, Cloudflare R2, Backblaze B2, Wasabi, MinIO and others. It is off for a new station. Open a station and go to **Logger**:
+
+1. Fill in the storage: endpoint (empty for AWS S3), region, bucket, access key and secret. Give the logger a key that may only write to that bucket. For AWS S3, turn on "Bucket name in the host name".
+2. Save, and press **Test upload**. It writes a small file next to where the recordings go, and removes it again if the key may delete.
+3. Switch on **Record this station** and save.
+
+Saving storage the first time restarts the station once. After that, recording goes on and off live, whenever you want it. Choose MP3, AAC, Opus or FLAC; changing the format restarts the station.
+
+A new file starts at the top of every hour, and also when recording starts or the station restarts. Files are named after the moment they start, in the server's time zone (`TZ` in `.env`), with the UTC offset so that the hour that repeats in autumn gets two files:
+
+```text
+<folder>/<station>/2026/12/19/<station>_2026-12-19_14-00-00+0100.mp3
+```
+
+The engine uploads a file as soon as it is finished, and deletes it from the server once it is stored. When uploads fail, files wait in the `audiostack_engine-data` volume and are retried, up to `LOGGER_BACKLOG_MB` per station (10 GB by default); past that the oldest are deleted. Failed uploads, recovery, lost files and write errors appear under Events and go to the alert webhook. The bucket's own lifecycle rules decide how long recordings are kept.
+
+Sizes per hour: about 58 MB at 128 kbps MP3, and about 400 MB for FLAC.
 
 ### Alerts and now playing
 
@@ -269,6 +290,7 @@ Good to know:
 - **Icecast configuration reloads** make Icecast refuse new connections for an instant. The proxy retries, so listeners who come through it do not notice. A player that connects straight to port 8000 at that moment has to retry.
 - **Listener limits** are kept by the engine: Icecast asks it before it lets a listener onto a station that has a limit. While the engine is restarting or being updated, Icecast lets every listener in, so a station can end up over its limit for a while. An HLS listener keeps their place until about 40 seconds after they stop listening. Anyone can use up a limit by opening enough connections. `ICECAST_MAX_CLIENTS` in `.env` is a separate limit, on all Icecast connections of the server together.
 - **Port 8000** is closed to the outside by default. If you open it (`ICECAST_BIND=0.0.0.0`), listeners who use it over IPv6 are logged with an internal address.
+- **Audio logger**: a file in progress lives on the server's disk until its hour is over. If the server is lost, so is that hour. A logger file is what the station sends out, before Icecast and HLS: it does not prove what listeners received.
 - **Clock drift** between a studio and the server is corrected by resampling by up to 500 ppm. That code was adapted from zwfm-liquidsoap and has run here for minutes, not for days.
 
 ## Credits

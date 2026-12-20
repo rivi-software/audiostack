@@ -1,5 +1,6 @@
 import {
   DEFAULT_HLS,
+  DEFAULT_LOGGER,
   DEFAULT_POSTHOG,
   DEFAULT_SILENCE,
   StationInputSchema,
@@ -24,6 +25,11 @@ interface StationRow {
   updated_at: string;
 }
 
+function hydrateLogger(stored: unknown): Station['logger'] {
+  const logger = (stored ?? {}) as Partial<Station['logger']>;
+  return { ...DEFAULT_LOGGER, ...logger, storage: { ...DEFAULT_LOGGER.storage, ...logger.storage } };
+}
+
 /** Stored documents may predate a field; give those fields their default. */
 function hydrate(row: StationRow): Station | null {
   try {
@@ -43,6 +49,7 @@ function hydrate(row: StationRow): Station | null {
       metadataToken: '',
       ...stored,
       posthog: { ...DEFAULT_POSTHOG, ...(stored.posthog as object | undefined) },
+      logger: hydrateLogger(stored.logger),
       id: row.id,
       slug: row.slug,
       createdAt: row.created_at,

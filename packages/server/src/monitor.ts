@@ -121,6 +121,17 @@ class Monitor {
       recordEvent(id, 'error', 'station_crashed', `The station process stopped unexpectedly and is being restarted. ${now.error ?? ''}`.trim().slice(0, 1000));
     }
 
+    const la = before?.logger;
+    const lb = now.logger;
+    if (la && lb) {
+      if (!la.lastError && lb.lastError) recordEvent(id, 'warning', 'logger_upload_failed', `Logger: ${lb.lastError}. The files stay on the server and are retried.`);
+      if (la.lastError && !lb.lastError && lb.lastUploadAt) recordEvent(id, 'info', 'logger_upload_recovered', 'Logger: uploads work again');
+      if (lb.droppedFiles > la.droppedFiles) {
+        recordEvent(id, 'error', 'logger_dropped', `Logger: ${lb.droppedFiles - la.droppedFiles} hour file(s) deleted without upload, because too many were waiting on the server`);
+      }
+      if (!la.writeError && lb.writeError) recordEvent(id, 'error', 'logger_write_failed', `Logger cannot write its file: ${lb.writeError}`.slice(0, 1000));
+    }
+
     const a = before?.live ?? null;
     const b = now.live;
     if (!b) return;

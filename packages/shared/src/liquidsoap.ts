@@ -1,5 +1,6 @@
 import { CODEC_INFO, nominalBitsPerSecond } from './codecs.ts';
-import type { Station, Stream } from './schema.ts';
+import { LOGGER_FILE_INFO } from './logger.ts';
+import { LOGGER_CODEC, loggerConfigured, type LoggerSettings, type Station, type Stream } from './schema.ts';
 import { hlsVariantName } from './urls.ts';
 
 export interface ScriptOptions {
@@ -13,6 +14,8 @@ export interface ScriptOptions {
   hlsDir: string;
   /** Where the emergency file lives, whether or not it exists yet. */
   fallbackPath: string;
+  /** Directory this station's logger writes its hourly files to. */
+  loggerDir: string;
   icecast: { host: string; port: number; sourcePassword: string };
 }
 
@@ -24,15 +27,18 @@ export interface RuntimeSettings {
   min_audio: number;
   /** "" for automatic source selection. */
   forced: string;
+  /** Record with the logger. Only has an effect when the script has a logger output. */
+  logger: boolean;
 }
 
-export function runtimeSettings(station: Pick<Station, 'silence'>, forced: string): RuntimeSettings {
+export function runtimeSettings(station: Pick<Station, 'silence' | 'logger'>, forced: string): RuntimeSettings {
   return {
     silence_enabled: station.silence.enabled,
     threshold_db: station.silence.thresholdDb,
     max_silence: station.silence.maxSilenceSec,
     min_audio: station.silence.minAudioSec,
     forced,
+    logger: station.logger.enabled && loggerConfigured(station.logger),
   };
 }
 
@@ -119,6 +125,22 @@ export function hlsEncoder(stream: Stream): string {
   return `%ffmpeg(format="mpegts", ${audio}).{bandwidth = ${bandwidth}, codecs = "${info.hlsCodec}"}`;
 }
 
+/** Encoder expression for the logger's files. Always 48 kHz stereo, like the program bus. */
+export function loggerEncoder(logger: Pick<LoggerSettings, 'format' | 'bitrate'>): string {
+  const codec = LOGGER_CODEC[logger.format];
+  const audio = audioEncoder({ codec, bitrate: logger.bitrate, sampleRate: 48000, channels: 2 } as Stream);
+  switch (logger.format) {
+    case 'mp3':
+      return `%ffmpeg(format="mp3", ${audio})`;
+    case 'aac':
+      return `%ffmpeg(format="adts", ${audio})`;
+    case 'opus':
+      return `%ffmpeg(format="ogg", ${audio})`;
+    case 'flac':
+      return `%ffmpeg(format="flac", ${audio})`;
+  }
+}
+
 /**
  * Build the Liquidsoap script of one station.
  * Everything that differs between stations is in here; the behaviour lives in lib.liq.
@@ -171,6 +193,15 @@ export function generateStationScript(station: Station, opts: ScriptOptions): st
       `  ],`,
       `  radio`,
       `)`,
+    );
+  }
+
+  // Only the format is part of the script. Recording on and off, and where the
+  // files go, change without a restart.
+  if (loggerConfigured(station.logger)) {
+    lines.push(
+      ``,
+      `output_logger(dir=${liqString(opts.loggerDir)}, ext=${liqString(LOGGER_FILE_INFO[station.logger.format].ext)}, ${loggerEncoder(station.logger)}, radio)`,
     );
   }
 

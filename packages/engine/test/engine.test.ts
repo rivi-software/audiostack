@@ -4,16 +4,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newStationInput, StationSchema, type EngineState, type Station } from '@audiostack/shared';
 
-// The engine reads its configuration from the environment when imported.
+// The engine reads its configuration from the environment when it is first
+// imported, and another test file may have imported it already. So the token
+// goes in the environment (it is required) and the rest is set on the config.
 const root = mkdtempSync(join(tmpdir(), 'audiostack-engine-'));
-process.env.ENGINE_TOKEN = 'test-token';
-process.env.DATA_DIR = join(root, 'data');
-process.env.HLS_DIR = join(root, 'hls');
-process.env.MEDIA_DIR = join(root, 'media');
-process.env.LIQ_LIB = '/app/liq/lib.liq';
-process.env.LIQUIDSOAP_BIN = join(import.meta.dir, 'fake-liquidsoap.ts');
-process.env.CONTROL_PORT_BASE = String(20000 + Math.floor(Math.random() * 20000));
-process.env.START_STABLE_MS = '900';
+process.env.ENGINE_TOKEN ??= 'test-token';
+
+const { config } = await import('../src/config.ts');
+Object.assign(config, {
+  dataDir: join(root, 'data'),
+  hlsDir: join(root, 'hls'),
+  mediaDir: join(root, 'media'),
+  loggerDir: join(root, 'data', 'logger'),
+  libPath: '/app/liq/lib.liq',
+  liquidsoapBin: join(import.meta.dir, 'fake-liquidsoap.ts'),
+  controlPortBase: 20000 + Math.floor(Math.random() * 20000),
+  startStableMs: 900,
+});
 
 const { Engine } = await import('../src/engine.ts');
 

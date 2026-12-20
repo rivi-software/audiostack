@@ -8,7 +8,7 @@ import { useDocumentTitle } from '../lib/hooks.ts';
 import { useLive, useStationListeners } from '../lib/live.tsx';
 import { stationState } from '../lib/state.ts';
 import { StatusBadge } from '../ui/Badge.tsx';
-import { IconActivity, IconCable, IconChart, IconChevronRight, IconEmergency, IconListeners, IconLogs, IconRadio, IconSettings } from '../ui/icons.ts';
+import { IconActivity, IconArchive, IconCable, IconChart, IconChevronRight, IconEmergency, IconListeners, IconLogs, IconRadio, IconSettings } from '../ui/icons.ts';
 import { EmptyState, SaveBar, Spinner } from '../ui/misc.tsx';
 import { TabPanel, Tabs, type TabItem } from '../ui/Tabs.tsx';
 import { useToast } from '../ui/Toast.tsx';
@@ -18,10 +18,11 @@ import { DraftContext, errorCount, firstTabWithErrors, saveEffect, toInput, vali
 import { EmergencyTab } from './station/Emergency.tsx';
 import { InputsTab } from './station/Inputs.tsx';
 import { LiveTab } from './station/Live.tsx';
+import { LoggerTab } from './station/Logger.tsx';
 import { LogsTab } from './station/Logs.tsx';
 import { StreamsTab } from './station/Streams.tsx';
 
-const TAB_IDS: StationTab[] = ['live', 'inputs', 'streams', 'emergency', 'analytics', 'settings', 'logs'];
+const TAB_IDS: StationTab[] = ['live', 'inputs', 'streams', 'emergency', 'analytics', 'logger', 'settings', 'logs'];
 
 export function StationPage({ id, tab }: { id: string; tab?: string }) {
   const { stations, stationsLoading, stationsError } = useData();
@@ -174,6 +175,7 @@ function StationEditor({ station, tab }: { station: Station; tab: StationTab }) 
     { id: 'streams', label: 'Streams', icon: <IconRadio />, errors: errorCount(errors, 'streams') },
     { id: 'emergency', label: 'Emergency', icon: <IconEmergency />, errors: errorCount(errors, 'emergency') },
     { id: 'analytics', label: 'Analytics', icon: <IconChart />, errors: errorCount(errors, 'analytics') },
+    { id: 'logger', label: 'Logger', icon: <IconArchive />, errors: errorCount(errors, 'logger') },
     { id: 'settings', label: 'Settings', icon: <IconSettings />, errors: errorCount(errors, 'settings') },
     { id: 'logs', label: 'Logs', icon: <IconLogs /> },
   ];
@@ -226,6 +228,7 @@ function StationEditor({ station, tab }: { station: Station; tab: StationTab }) 
         {tab === 'streams' ? <StreamsTab /> : null}
         {tab === 'emergency' ? <EmergencyTab /> : null}
         {tab === 'analytics' ? <AnalyticsTab /> : null}
+        {tab === 'logger' ? <LoggerTab /> : null}
         {tab === 'settings' ? <DetailsTab /> : null}
         {tab === 'logs' ? <LogsTab /> : null}
       </TabPanel>

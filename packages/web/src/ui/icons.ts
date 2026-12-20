@@ -4,6 +4,7 @@
  */
 export {
   Activity as IconActivity,
+  Archive as IconArchive,
   ArrowDown as IconArrowDown,
   ArrowUp as IconArrowUp,
   AudioLines as IconAudio,

@@ -29,6 +29,7 @@ import {
 import { config, VERSION } from './config.ts';
 import { engine, EngineError } from './engineClient.ts';
 import { listEvents, recordEvent } from './events.ts';
+import { testObjectStorage } from './logger.ts';
 import { fallbackPath, removeFallback, removeStationMedia, storeFallback } from './fallback.ts';
 import { HttpError, json, readJson, Router, type RequestContext } from './http.ts';
 import { monitor } from './monitor.ts';
@@ -328,6 +329,14 @@ router.add('POST', '/api/stations/:id/posthog/test', async (ctx) => {
   const body = object(await ctx.req.json().catch(() => ({})));
   const candidate = { ...station.posthog, ...object(body.posthog) } as typeof station.posthog;
   return json(await posthog.test(station, candidate));
+});
+
+// Like the PostHog test: unsaved storage settings in the body take precedence.
+router.add('POST', '/api/stations/:id/logger/test', async (ctx) => {
+  const station = getStation(ctx.params.id ?? '');
+  const body = object(await ctx.req.json().catch(() => ({})));
+  const candidate = { ...station.logger.storage, ...object(body.storage) } as typeof station.logger.storage;
+  return json(await testObjectStorage(station, candidate));
 });
 
 // ---------------------------------------------------------------------------

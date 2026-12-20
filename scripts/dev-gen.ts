@@ -1,5 +1,6 @@
 // Development helper: writes a sample station script and its runtime file to .dev/liq.
 // Usage: bun scripts/dev-gen.ts [icecastHost]
+// LOGGER_FORMAT=mp3|aac|opus|flac picks the logger format (default mp3); LOGGER_FORMAT=off leaves the logger out.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { generateStationScript, newStationInput, newStream, runtimeSettings, StationSchema, type Station } from '../packages/shared/src/index.ts';
 
@@ -24,6 +25,15 @@ input.streams = [
   ...(process.env.HLS_FLAC ? [newStream({ output: 'hls', codec: 'flac' }, 'testfm')] : []),
 ];
 input.streams.forEach((s, i) => (s.id = `stream${String(i).padStart(2, '0')}`));
+const loggerFormat = process.env.LOGGER_FORMAT ?? 'mp3';
+if (loggerFormat !== 'off') {
+  input.logger = {
+    enabled: true,
+    format: loggerFormat as Station['logger']['format'],
+    bitrate: loggerFormat === 'flac' ? 0 : 128,
+    storage: { endpoint: 'http://127.0.0.1:9000', region: 'auto', bucket: 'logger', accessKeyId: 'dev', secretAccessKey: 'devsecret', prefix: '', virtualHostedStyle: false },
+  };
+}
 const now = new Date().toISOString();
 const station: Station = StationSchema.parse({ ...input, fallback: null, metadataToken: 'tok', createdAt: now, updatedAt: now });
 
@@ -36,6 +46,7 @@ writeFileSync(
     runtimePath: '/work/liq/runtime.json',
     hlsDir: '/work/hls/teststation',
     fallbackPath: '/work/media/teststation/fallback.flac',
+    loggerDir: '/work/logger/teststation',
     icecast: { host: icecastHost, port: 8000, sourcePassword: 'devsource' },
   }),
 );

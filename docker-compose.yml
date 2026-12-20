@@ -88,13 +88,16 @@ services:
     restart: unless-stopped
     environment:
       ENGINE_TOKEN: ${ENGINE_TOKEN:?Run scripts/setup.sh to create .env}
+      # Also names the audio logger's files.
       TZ: ${TZ:-Europe/Amsterdam}
+      LOGGER_BACKLOG_MB: ${LOGGER_BACKLOG_MB:-10240}
     ports:
       # One UDP port per SRT studio input. Keep in step with the controller below.
       - "${SRT_PORT_MIN:-9000}-${SRT_PORT_MAX:-9019}:${SRT_PORT_MIN:-9000}-${SRT_PORT_MAX:-9019}/udp"
       # HLS, for the proxy only.
       - "127.0.0.1:${HLS_LOCAL_PORT:-8080}:8080"
     volumes:
+      # State, generated scripts, and audio logger files waiting for upload.
       - engine-data:/data
       - media:/media:ro
       - icecast-fallback:/icecast-fallback

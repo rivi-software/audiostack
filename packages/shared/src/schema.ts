@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CODECS, CODEC_INFO, OUTPUT_KINDS } from './codecs.ts';
+import { CODECS, CODEC_INFO, OUTPUT_KINDS, type Codec } from './codecs.ts';
 
 /** Random lowercase id, safe to embed in Liquidsoap identifiers, file names and URLs. */
 export function newId(length = 10): string {
@@ -149,6 +149,61 @@ export const DEFAULT_POSTHOG: PostHogSettings = {
   operationalEvents: true,
 };
 
+/** Formats the logger can record in. Each maps to a codec of the catalog and a file extension. */
+export const LOGGER_FORMATS = ['mp3', 'aac', 'opus', 'flac'] as const;
+export type LoggerFormat = (typeof LOGGER_FORMATS)[number];
+
+/** S3-compatible object storage: AWS S3, Cloudflare R2, Backblaze B2, MinIO, Wasabi, ... */
+export const ObjectStorageSchema = z.object({
+  /** Empty for AWS S3 itself, otherwise for example "https://<account>.r2.cloudflarestorage.com". */
+  endpoint: z.union([z.literal(''), z.url({ protocol: /^https?$/ }).max(300)]),
+  /** "auto" suits R2; AWS needs the bucket's region. */
+  region: z.string().trim().max(60),
+  bucket: z.union([
+    z.literal(''),
+    z
+      .string()
+      .regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, 'A bucket name has 3 to 63 lowercase letters, digits, dots and dashes'),
+  ]),
+  accessKeyId: z.string().trim().max(200),
+  secretAccessKey: z.string().trim().max(200),
+  /** Put in front of every object key, for example "archive/". */
+  prefix: z
+    .string()
+    .trim()
+    .max(200)
+    .regex(/^[A-Za-z0-9!_.*'()\/-]*$/, 'Use letters, digits and / ! _ . * \' ( ) -'),
+  /** bucket.endpoint/key instead of endpoint/bucket/key. AWS wants this; most others accept both. */
+  virtualHostedStyle: z.boolean(),
+});
+export type ObjectStorage = z.infer<typeof ObjectStorageSchema>;
+
+/**
+ * Records what the station sends out, in one file per clock hour, and uploads
+ * every finished file to object storage.
+ */
+export const LoggerSchema = z.object({
+  /** Recording on or off. Applied live once storage is set up. */
+  enabled: z.boolean(),
+  format: z.enum(LOGGER_FORMATS),
+  /** kbps. Ignored for FLAC. */
+  bitrate: z.number().int().min(0).max(640),
+  storage: ObjectStorageSchema,
+});
+export type LoggerSettings = z.infer<typeof LoggerSchema>;
+
+export const DEFAULT_LOGGER: LoggerSettings = {
+  enabled: false,
+  format: 'mp3',
+  bitrate: 128,
+  storage: { endpoint: '', region: 'auto', bucket: '', accessKeyId: '', secretAccessKey: '', prefix: '', virtualHostedStyle: false },
+};
+
+/** The logger has somewhere to upload to. Only then does the station script carry a logger output. */
+export function loggerConfigured(logger: LoggerSettings): boolean {
+  return logger.storage.bucket !== '';
+}
+
 const StationBase = z.object({
   id: IdSchema,
   slug: SlugSchema,
@@ -175,6 +230,7 @@ const StationBase = z.object({
    */
   icecastFallback: z.boolean(),
   posthog: PostHogSchema,
+  logger: LoggerSchema,
 });
 
 function checkStation(st: z.infer<typeof StationBase>, ctx: z.RefinementCtx): void {
@@ -205,8 +261,27 @@ function checkPostHog(st: z.infer<typeof StationBase>, ctx: z.RefinementCtx): vo
   if (!st.posthog.apiKey) ctx.addIssue({ code: 'custom', path: ['posthog', 'apiKey'], message: 'Required when PostHog is on' });
 }
 
+/** Only asked of what the dashboard saves, like checkPostHog. */
+function checkLogger(st: z.infer<typeof StationBase>, ctx: z.RefinementCtx): void {
+  const { format, bitrate, storage } = st.logger;
+  const info = CODEC_INFO[LOGGER_CODEC[format]];
+  if (!info.lossless && !info.bitrates.includes(bitrate)) {
+    ctx.addIssue({ code: 'custom', path: ['logger', 'bitrate'], message: `Pick one of: ${info.bitrates.join(', ')} kbps` });
+  }
+  // Storage is all or nothing: a bucket without keys cannot upload.
+  const required = st.logger.enabled || storage.bucket !== '' || storage.accessKeyId !== '' || storage.secretAccessKey !== '';
+  if (!required) return;
+  const why = st.logger.enabled ? 'Required when the logger is on' : 'Required for uploads';
+  for (const field of ['bucket', 'accessKeyId', 'secretAccessKey'] as const) {
+    if (storage[field] === '') ctx.addIssue({ code: 'custom', path: ['logger', 'storage', field], message: why });
+  }
+}
+
+/** Codec of the catalog each logger format records with. */
+export const LOGGER_CODEC: Record<LoggerFormat, Codec> = { mp3: 'mp3', aac: 'aac', opus: 'opus', flac: 'flac' };
+
 /** What the dashboard edits. `fallback` is managed by the upload endpoints, not by PUT. */
-export const StationInputSchema = StationBase.superRefine(checkStation).superRefine(checkPostHog);
+export const StationInputSchema = StationBase.superRefine(checkStation).superRefine(checkPostHog).superRefine(checkLogger);
 export type StationInput = z.infer<typeof StationInputSchema>;
 
 export const StationSchema = StationBase.extend({
@@ -277,6 +352,7 @@ export function newStationInput(name: string, slug: string, firstPort: number): 
     hls: { ...DEFAULT_HLS },
     icecastFallback: true,
     posthog: { ...DEFAULT_POSTHOG },
+    logger: { ...DEFAULT_LOGGER, storage: { ...DEFAULT_LOGGER.storage } },
   };
 }
 
