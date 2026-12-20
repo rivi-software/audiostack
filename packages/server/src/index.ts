@@ -2,10 +2,10 @@ import { join, normalize } from 'node:path';
 import { startAlerts } from './alerts.ts';
 import { listeners } from './analytics.ts';
 import { applyAll } from './apply.ts';
-import { currentUser, purgeExpiredSessions } from './auth.ts';
+import { currentUser, prepareSetupCode, purgeExpiredSessions, purgeLoginFailures } from './auth.ts';
 import { config, VERSION } from './config.ts';
 import { purgeEvents } from './events.ts';
-import { errorResponse, HttpError } from './http.ts';
+import { errorResponse, HttpError, MAX_JSON_BYTES, readBody } from './http.ts';
 import { monitor } from './monitor.ts';
 import { isPublicRoute, router, type Context } from './routes.ts';
 
@@ -60,6 +60,11 @@ function sameOrigin(req: Request, url: URL): boolean {
   }
 }
 
+/** Only the emergency file upload may send a large body. */
+function bodyLimit(method: string, pathname: string): number {
+  return method === 'POST' && /^\/api\/stations\/[^/]+\/fallback$/.test(pathname) ? (config.maxUploadMb + 8) * 1024 * 1024 : MAX_JSON_BYTES;
+}
+
 async function handle(req: Request, socketIp: string): Promise<Response> {
   const url = new URL(req.url);
   if (url.pathname === '/healthz') return new Response('ok');
@@ -89,6 +94,15 @@ async function handle(req: Request, socketIp: string): Promise<Response> {
     }
     ctx.user = currentUser(req);
     if (!isPublic && !ctx.user) return errorResponse(401, 'Not logged in');
+    if (!isPublic && req.method !== 'GET' && req.method !== 'HEAD') {
+      // Read the whole body first, then check the session again: a request
+      // whose body arrives slowly must not act for an account that was
+      // removed or signed out in the meantime.
+      const body = await readBody(req, bodyLimit(req.method, url.pathname));
+      ctx.req = new Request(req.url, { method: req.method, headers: req.headers, body });
+      ctx.user = currentUser(ctx.req);
+      if (!ctx.user) return errorResponse(401, 'Not logged in');
+    }
     ctx.params = match.params;
     return await match.handler(ctx);
   } catch (err) {
@@ -102,8 +116,10 @@ console.log(`audiostack-server ${VERSION}`);
 startAlerts();
 monitor.start();
 listeners.start();
+prepareSetupCode();
 setInterval(() => {
   purgeExpiredSessions();
+  purgeLoginFailures();
   purgeEvents(90 * 86_400_000);
 }, 3_600_000);
 

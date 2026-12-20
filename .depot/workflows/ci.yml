@@ -53,7 +53,7 @@ jobs:
       - name: Type check
         run: bun run typecheck
       - name: Unit tests
-        run: bun test
+        run: bun run test
       - name: Build the dashboard
         run: bun run build:web
       - name: Check a generated station script with Liquidsoap

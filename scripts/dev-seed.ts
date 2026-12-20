@@ -1,7 +1,7 @@
 // Development helper: makes sure the dev stack has an admin (admin / audiostack-dev)
 // and a station "Demo FM" with an emergency file, then prints how to reach it.
 // Usage: scripts/dev-up.sh && bun scripts/dev-seed.ts
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import type { Station } from '../packages/shared/src/index.ts';
 
 const root = new URL('..', import.meta.url).pathname;
@@ -26,7 +26,9 @@ async function api(method: string, path: string, body?: unknown): Promise<any> {
 }
 
 const session = await api('GET', '/api/session');
-await api('POST', session.setupRequired ? '/api/setup' : '/api/login', credentials);
+// Without SETUP_CODE the controller makes one and keeps it in its data folder.
+const setupCode = () => readFileSync(`${root}.dev/server-data/setup-code`, 'utf8').trim();
+await api('POST', session.setupRequired ? '/api/setup' : '/api/login', session.setupRequired ? { ...credentials, setupCode: setupCode() } : credentials);
 
 let station = ((await api('GET', '/api/stations')) as Station[]).find((s) => s.slug === 'demo-fm');
 if (!station) station = (await api('POST', '/api/stations', { name: 'Demo FM' })) as Station;

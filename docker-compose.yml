@@ -130,7 +130,9 @@ services:
       ICECAST_HOSTNAME: ${STREAM_DOMAIN:-localhost}
       ICECAST_MAX_CLIENTS: ${ICECAST_MAX_CLIENTS:-5000}
       # The proxy reaches Icecast through the gateway of the container network.
-      ICECAST_TRUSTED_PROXIES: ${DOCKER_GATEWAY:-172.31.250.1}
+      # Set ICECAST_TRUSTED_PROXIES to nothing when ICECAST_BIND publishes
+      # port 8000 (see .env.example).
+      ICECAST_TRUSTED_PROXIES: ${ICECAST_TRUSTED_PROXIES-${DOCKER_GATEWAY:-172.31.250.1}}
       SRT_PORT_MIN: ${SRT_PORT_MIN:-9000}
       SRT_PORT_MAX: ${SRT_PORT_MAX:-9019}
       # Shown in the dashboard until changed on its settings page.

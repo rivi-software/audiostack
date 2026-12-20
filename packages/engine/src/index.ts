@@ -47,7 +47,7 @@ async function handle(req: Request): Promise<Response> {
   if (req.method === 'PUT' && path === '/state') {
     const state = await readJson<EngineState>(req);
     if (!state || !Array.isArray(state.stations) || !state.icecast) return json({ error: 'Invalid state' }, 400);
-    return json(await engine.apply(state));
+    return json(await engine.applyFromController(state));
   }
 
   const match = /^\/stations\/([a-z0-9]+)\/([a-z-]+)$/.exec(path);

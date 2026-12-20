@@ -202,3 +202,32 @@ func TestIsLoopbackAddr(t *testing.T) {
 		}
 	}
 }
+
+// A link planted at the temporary name must be replaced, not written through.
+func TestSaveDoesNotWriteThroughPlantedLinks(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(t.TempDir(), "victim.txt")
+	if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.json")
+	cases := map[string]func(link string) error{
+		"hard link": func(link string) error { return os.Link(victim, link) },
+		"symlink":   func(link string) error { return os.Symlink(victim, link) },
+	}
+	for name, plant := range cases {
+		os.Remove(path + ".tmp")
+		if err := plant(path + ".tmp"); err != nil {
+			t.Skipf("%s: %v", name, err)
+		}
+		if err := Save(path, Default()); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if data, _ := os.ReadFile(victim); string(data) != "keep" {
+			t.Fatalf("%s: the file behind the link was changed to %q", name, data)
+		}
+		if _, found, err := Load(path); err != nil || !found {
+			t.Fatalf("%s: saved config not readable: found=%v err=%v", name, found, err)
+		}
+	}
+}

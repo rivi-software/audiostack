@@ -25,7 +25,7 @@ You need [Bun](https://bun.sh). For AudioStack Link you also need Go (see `clien
 ```bash
 bun install
 bun run typecheck
-bun test
+bun run test
 ```
 
 To work on the dashboard without the rest of the stack:
@@ -42,7 +42,7 @@ The [README](README.md#developing) describes the layout of the repository and th
 
 1. Fork the repository and create a branch from `main`.
 2. Keep a pull request to one subject. Add or update tests for what you change.
-3. Run `bun run typecheck` and `bun test`. For a change to the client, also run `gofmt -l .`, `go vet ./...` and `go test ./...` in `client/`.
+3. Run `bun run typecheck` and `bun run test`. For a change to the client, also run `gofmt -l .`, `go vet ./...` and `go test ./...` in `client/`.
 4. Open the pull request against `main` and describe what it changes and why. CI runs every check: the server and the whole stack in Docker on Depot CI, AudioStack Link and its Windows installer on GitHub Actions. To run the Depot CI part before you push, see "CI and releases" in the README.
 
 A change that touches the audio path (the engine, `lib.liq`, the Liquidsoap or Icecast config generators) should say how it was tested with real audio.
@@ -54,7 +54,7 @@ A change that adds or changes a setting, a command or how the stack is installed
 - TypeScript is checked with the strict settings in `tsconfig.base.json`. Do not silence an error with `any`, `@ts-ignore` or a non-null assertion when the type can be fixed instead.
 - Go code is formatted with `gofmt` and passes `go vet` on Windows, Linux and macOS.
 - There is no formatter for the TypeScript; follow the style of the file you are changing.
-- TypeScript tests go in the `test/` folder of their package, as `*.test.ts`, and run with `bun test`. Go tests sit next to the code, as `*_test.go`.
+- TypeScript tests go in the `test/` folder of their package, as `*.test.ts`, and run with `bun run test` (each file in isolation). Go tests sit next to the code, as `*_test.go`.
 - Do not add a dependency for something a few lines of code can do. If you do add one, say why in the pull request.
 
 ## Commit messages

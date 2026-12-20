@@ -189,6 +189,12 @@ export function setStationFallback(id: string, fallback: FallbackFile | null): S
   return save({ ...station, fallback, updatedAt: new Date().toISOString() });
 }
 
+/** A new now-playing token, or '' to turn the public endpoint off. */
+export function setStationMetadataToken(id: string, token: string): Station {
+  const station = getStation(id);
+  return save({ ...station, metadataToken: token, updatedAt: new Date().toISOString() });
+}
+
 export function deleteStation(id: string): void {
   const result = db.query('DELETE FROM stations WHERE id = ?').run(id);
   if (result.changes === 0) throw new HttpError(404, 'Unknown station');

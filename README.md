@@ -196,6 +196,11 @@ sudo docker volume rm audiostack_server-data
 sudo docker compose up -d server
 ```
 
+**When someone leaves**, delete their dashboard account. That ends their sessions, but every dashboard user can see the secrets that the stations use, and those stay valid: the Icecast passwords (in a station's generated script) and the SRT passphrases. To shut them out completely:
+
+1. In the dashboard, give each station's inputs a new SRT passphrase, and send it to the studios.
+2. Put new values in `.env` for `ICECAST_SOURCE_PASSWORD`, `ICECAST_ADMIN_PASSWORD` and `ICECAST_RELAY_PASSWORD` (`LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 40` makes one), then run `sudo docker compose up -d`. Icecast and the dashboard restart with the new passwords, so the streams stop for a few seconds.
+
 **Check an installation from the outside** with [scripts/smoke-test.sh](scripts/smoke-test.sh). It needs a fresh installation, because it creates a temporary account.
 
 ## Developing

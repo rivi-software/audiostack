@@ -65,6 +65,8 @@ export class Engine {
   /** Latest configuration that was refused, per station: its hash and why. */
   private readonly rejected = new Map<string, { hash: string; error: string }>();
   private queue: Promise<unknown> = Promise.resolve();
+  /** Set by the first state the controller sends: from then on, state.json is out of date. */
+  private controllerSpoke = false;
   private polling = false;
   private readonly copies = new FallbackCopies();
   private readonly logger = new LoggerUploader(
@@ -113,10 +115,19 @@ export class Engine {
     }
     try {
       const saved = (await file.json()) as Persisted;
-      this.ports = saved.ports ?? {};
-      this.forced = saved.forced ?? {};
-      console.log(`engine: restoring ${saved.desired.stations.length} station(s) from revision ${saved.desired.revision}`);
-      await this.apply(saved.desired);
+      await this.exclusive(async () => {
+        // A state that the controller sent while this waited in the queue is
+        // newer than the saved one: the saved state may hold stations or
+        // passphrases that were removed since.
+        if (this.controllerSpoke) {
+          console.log(`engine: not restoring revision ${saved.desired.revision}, the controller sent revision ${this.desired.revision}`);
+          return;
+        }
+        this.ports = saved.ports ?? {};
+        this.forced = saved.forced ?? {};
+        console.log(`engine: restoring ${saved.desired.stations.length} station(s) from revision ${saved.desired.revision}`);
+        await this.applyNow(saved.desired);
+      });
     } catch (err) {
       console.error('engine: could not restore saved state:', err);
     }
@@ -182,43 +193,55 @@ export class Engine {
     await mkdir(this.hlsDir(id), { recursive: true });
   }
 
+  /**
+   * Apply a state that the controller sent. The controller decides: its state
+   * replaces whatever the engine restored, and a restore that has not run yet
+   * no longer runs.
+   */
+  applyFromController(state: EngineState): Promise<ApplyResult> {
+    this.controllerSpoke = true;
+    return this.apply(state);
+  }
+
   apply(state: EngineState): Promise<ApplyResult> {
-    return this.exclusive(async () => {
-      this.desired = state;
-      const results: ApplyResult['results'] = [];
-      const wanted = new Set(state.stations.map((s) => s.id));
+    return this.exclusive(() => this.applyNow(state));
+  }
 
-      for (const [id, proc] of this.procs) {
-        if (wanted.has(id)) continue;
-        await proc.stop();
-        this.procs.delete(id);
-        this.desiredHash.delete(id);
-        this.rejected.delete(id);
-        delete this.ports[id];
-        delete this.forced[id];
-        await rm(this.stationDir(id), { recursive: true, force: true });
-        await rm(this.hlsDir(id), { recursive: true, force: true });
-        results.push({ stationId: id, action: 'stopped' });
-      }
+  private async applyNow(state: EngineState): Promise<ApplyResult> {
+    this.desired = state;
+    const results: ApplyResult['results'] = [];
+    const wanted = new Set(state.stations.map((s) => s.id));
 
-      // Stations are independent: one slow or broken change must not delay the others.
-      const outcomes = await Promise.all(
-        state.stations.map(async (station) => {
-          try {
-            return { stationId: station.id, ...(await this.applyStation(station)) };
-          } catch (err) {
-            const error = err instanceof Error ? err.message : String(err);
-            console.error(`engine: applying ${station.slug} failed:`, err);
-            return { stationId: station.id, action: 'rejected' as const, error };
-          }
-        }),
-      );
-      results.push(...outcomes);
-      await this.logger.prune(wanted);
-      await this.persist();
-      this.copies.sync(state.stations);
-      return { revision: state.revision, results };
-    });
+    for (const [id, proc] of this.procs) {
+      if (wanted.has(id)) continue;
+      await proc.stop();
+      this.procs.delete(id);
+      this.desiredHash.delete(id);
+      this.rejected.delete(id);
+      delete this.ports[id];
+      delete this.forced[id];
+      await rm(this.stationDir(id), { recursive: true, force: true });
+      await rm(this.hlsDir(id), { recursive: true, force: true });
+      results.push({ stationId: id, action: 'stopped' });
+    }
+
+    // Stations are independent: one slow or broken change must not delay the others.
+    const outcomes = await Promise.all(
+      state.stations.map(async (station) => {
+        try {
+          return { stationId: station.id, ...(await this.applyStation(station)) };
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
+          console.error(`engine: applying ${station.slug} failed:`, err);
+          return { stationId: station.id, action: 'rejected' as const, error };
+        }
+      }),
+    );
+    results.push(...outcomes);
+    await this.logger.prune(wanted);
+    await this.persist();
+    this.copies.sync(state.stations);
+    return { revision: state.revision, results };
   }
 
   private async applyStation(station: Station): Promise<{ action: Action; error?: string }> {

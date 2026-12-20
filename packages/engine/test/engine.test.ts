@@ -185,4 +185,17 @@ describe('engine', () => {
     expect(second.status().revision).toBe(revision);
     await second.stopAll();
   });
+
+  test('a state from the controller that arrives before the restore runs wins over the saved state', async () => {
+    // state.json holds alpha1 (from the test above). The controller has removed it since.
+    const third = new Engine();
+    await third.prepare();
+    const pushed = third.applyFromController(state(station('charlie3', 'Charlie')));
+    const restored = third.restore();
+    await Promise.all([pushed, restored]);
+    expect(third.status().revision).toBe(revision);
+    expect(third.status().stations.map((s) => s.stationId)).toEqual(['charlie3']);
+    expect(third.stationBySlug('alpha1')).toBeUndefined();
+    await third.stopAll();
+  });
 });

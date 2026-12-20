@@ -1,3 +1,4 @@
+import type { Station } from '@audiostack/shared';
 import { useState } from 'react';
 import { useLocation } from 'wouter';
 import { api, errorMessage } from '../../lib/api.ts';
@@ -5,14 +6,28 @@ import { useData } from '../../lib/data.tsx';
 import { Button } from '../../ui/Button.tsx';
 import { ConfirmDialog } from '../../ui/Dialog.tsx';
 import { Field, TextInput, Textarea, Toggle } from '../../ui/Field.tsx';
-import { IconSend, IconTrash } from '../../ui/icons.ts';
+import { IconRefresh, IconSend, IconTrash } from '../../ui/icons.ts';
 import { Alert, Card, CardHeader, CopyButton, CopyField } from '../../ui/misc.tsx';
 import { useToast } from '../../ui/Toast.tsx';
 import { useDraft } from './draft.ts';
 
 function NowPlaying() {
   const { station } = useDraft();
+  const { upsertStation } = useData();
   const toast = useToast();
+  const [tokenAction, setTokenAction] = useState<'replace' | 'off' | null>(null);
+  const tokenOn = station.metadataToken !== '';
+
+  // A new token ends the old one at once; "off" closes the address entirely.
+  const changeToken = async (enabled: boolean) => {
+    try {
+      upsertStation(await api.post<Station>(`/stations/${station.id}/metadata-token`, { enabled }));
+      toast({ tone: 'good', title: enabled ? 'New token made' : 'Now-playing address turned off', body: enabled ? 'Give the new token to your playout system. The old one no longer works.' : undefined });
+      setTokenAction(null);
+    } catch (cause) {
+      toast({ tone: 'critical', title: 'Could not change the token', body: errorMessage(cause) });
+    }
+  };
   const [title, setTitle] = useState('');
   const [artist, setArtist] = useState('');
   const [busy, setBusy] = useState(false);
@@ -38,19 +53,44 @@ function NowPlaying() {
     <Card>
       <CardHeader title="Now playing" description="The studio sends audio only. Your playout system can post the current title here, and it is passed on to Icecast players and HLS." />
       <div className="space-y-4 p-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <CopyField label="Address (POST)" value={endpoint} />
-          <CopyField label="Token" value={station.metadataToken} secret />
-        </div>
-        <details className="rounded-md border border-line bg-sunken/60">
-          <summary className="cursor-pointer select-none rounded-md px-3 py-2 text-sm font-medium text-ink-2 hover:text-ink">Example request</summary>
-          <div className="border-t border-line p-3">
-            <pre className="scroll-thin overflow-x-auto whitespace-pre font-mono text-xs text-ink-2">{example}</pre>
-            <div className="mt-2">
-              <CopyButton text={example} label="Copy example" />
+        {tokenOn ? (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <CopyField label="Address (POST)" value={endpoint} />
+              <CopyField label="Token" value={station.metadataToken} secret />
             </div>
-          </div>
-        </details>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" icon={<IconRefresh />} onClick={() => setTokenAction('replace')}>
+                New token
+              </Button>
+              <Button variant="secondary" onClick={() => setTokenAction('off')}>
+                Turn the address off
+              </Button>
+            </div>
+          </>
+        ) : (
+          <Alert
+            tone="warning"
+            actions={
+              <Button variant="secondary" onClick={() => void changeToken(true)}>
+                Turn on with a new token
+              </Button>
+            }
+          >
+            The now-playing address is off. Playout systems cannot post titles for this station.
+          </Alert>
+        )}
+        {tokenOn ? (
+          <details className="rounded-md border border-line bg-sunken/60">
+            <summary className="cursor-pointer select-none rounded-md px-3 py-2 text-sm font-medium text-ink-2 hover:text-ink">Example request</summary>
+            <div className="border-t border-line p-3">
+              <pre className="scroll-thin overflow-x-auto whitespace-pre font-mono text-xs text-ink-2">{example}</pre>
+              <div className="mt-2">
+                <CopyButton text={example} label="Copy example" />
+              </div>
+            </div>
+          </details>
+        ) : null}
         <form
           className="grid items-end gap-3 border-t border-line pt-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
           onSubmit={(event) => {
@@ -69,6 +109,20 @@ function NowPlaying() {
           </Button>
         </form>
       </div>
+      <ConfirmDialog
+        open={tokenAction !== null}
+        onClose={() => setTokenAction(null)}
+        onConfirm={() => changeToken(tokenAction === 'replace')}
+        title={tokenAction === 'replace' ? 'Make a new token?' : 'Turn the now-playing address off?'}
+        confirmLabel={tokenAction === 'replace' ? 'Make new token' : 'Turn off'}
+        danger
+      >
+        <p>
+          {tokenAction === 'replace'
+            ? 'The current token stops working at once. Playout systems that use it can no longer post titles until you give them the new one.'
+            : 'Playout systems can no longer post titles for this station. You can turn it on again later, with a new token.'}
+        </p>
+      </ConfirmDialog>
     </Card>
   );
 }

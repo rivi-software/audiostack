@@ -32,8 +32,11 @@ async function run(cmd: string[], timeoutMs: number): Promise<{ code: number; st
  * the upload is decodable before it is ever needed on air, spares the station
  * any resampling at the worst possible moment, and lets the file be replaced
  * without restarting the station.
+ *
+ * `beforeReplace` runs after the conversion, just before the file is put in
+ * place; it throws to stop the change.
  */
-export async function storeFallback(stationId: string, upload: File): Promise<FallbackFile> {
+export async function storeFallback(stationId: string, upload: File, beforeReplace: () => void = () => {}): Promise<FallbackFile> {
   if (upload.size === 0) throw new HttpError(400, 'The file is empty');
   if (upload.size > config.maxUploadMb * 1024 * 1024) throw new HttpError(413, `The file is larger than ${config.maxUploadMb} MB`);
 
@@ -69,6 +72,8 @@ export async function storeFallback(stationId: string, upload: File): Promise<Fa
     if (convert.code !== 0) {
       throw new HttpError(400, `The file could not be converted: ${convert.stderr.trim().split('\n').pop() ?? 'unknown error'}`);
     }
+    // The conversion took a while: the caller checks that the change is still allowed.
+    beforeReplace();
     // Atomic: a station that is playing the old file keeps its open copy.
     await rename(part, target);
     return {

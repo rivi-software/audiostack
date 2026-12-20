@@ -250,9 +250,25 @@ func InputArgs(id string) (args []string, ok bool) {
 		}
 		return []string{"-f", "avfoundation", "-i", ":" + rest}, true
 	case "pulse":
+		if !pulseName.MatchString(rest) {
+			return nil, false
+		}
 		return []string{"-f", "pulse", "-i", rest}, true
 	case "alsa":
+		if !alsaName.MatchString(rest) {
+			return nil, false
+		}
 		return []string{"-f", "alsa", "-i", rest}, true
 	}
 	return nil, false
 }
+
+var (
+	// An ALSA name can call any PCM plugin, and some of them write files or
+	// run commands ("file:FILE=...", "|command"). The settings page has no
+	// login, so only plain capture devices are taken: default, hw:1,0,
+	// plughw:CARD=USB,DEV=0 and the like.
+	alsaName = regexp.MustCompile(`^(default|sysdefault|hw|plughw|dsnoop|front|pulse|pipewire|jack)(:[A-Za-z0-9_.,=-]*)?$`)
+	// A PulseAudio source name, as "ffmpeg -sources pulse" lists them.
+	pulseName = regexp.MustCompile(`^[A-Za-z0-9_.:@-]+$`)
+)

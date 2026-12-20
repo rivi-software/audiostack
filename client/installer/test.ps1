@@ -199,6 +199,18 @@ try {
   $left = @(Get-Process -Name ffmpeg -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $ffmpeg })
   Check ($left.Count -eq 0) "no ffmpeg is left behind when the program is ended"
 
+  # Whether BUILTIN\Users have an allow entry with write rights on path.
+  function UsersMayWrite($path) {
+    $users = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-545")
+    $write = [System.Security.AccessControl.FileSystemRights]::Write
+    foreach ($rule in (Get-Acl -LiteralPath $path).Access) {
+      if ($rule.AccessControlType -ne "Allow") { continue }
+      $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier])
+      if ($sid -eq $users -and ($rule.FileSystemRights -band $write)) { return $true }
+    }
+    return $false
+  }
+
   Step "Install again, now with the service"
   RunInstaller @("/S", "/SERVICE") "the installer finishes"
   WaitUntil "the service is running" 30 { (ServiceStatus) -eq "Running" }
@@ -206,6 +218,7 @@ try {
   $state = Api GET "$servicePage/api/state"
   Check ($state.ffmpeg.srt -eq $true) "the service found its ffmpeg"
   Check ($state.configPath -eq (Join-Path $settingsDir "config.json")) "its settings are in $settingsDir"
+  Check (-not (UsersMayWrite $settingsDir)) "with the service, users cannot change the settings folder"
 
   Step "Update while the service runs"
   $before = (Get-CimInstance Win32_Service -Filter "Name='$serviceName'").ProcessId
@@ -224,6 +237,7 @@ try {
   Check (-not (Test-Path $uninstallKey)) "Windows no longer lists it"
   Check (-not (Test-Path $shortcut)) "the Start menu shortcut is gone"
   Check (Test-Path $settingsDir) "the settings folder is kept"
+  Check (UsersMayWrite $settingsDir) "without the service, users may change the settings folder again"
 
   Write-Host ""
   Write-Host "All checks passed."

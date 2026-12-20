@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"image/color"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"fyne.io/systray"
@@ -20,7 +18,6 @@ import (
 
 	"audiostack-link/internal/config"
 	"audiostack-link/internal/icon"
-	"audiostack-link/internal/procutil"
 )
 
 const defaultCommandHelp = "show the tray icon (this is what a double-click does)"
@@ -202,6 +199,13 @@ type serviceHandler struct{ opts options }
 
 func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	status <- svc.Status{State: svc.StartPending}
+	// SYSTEM writes in the settings folder, so first make sure only SYSTEM
+	// and Administrators can change it. A folder that an older version left
+	// open to all users is closed here. If that fails, do not start: writing
+	// there as SYSTEM could then be turned against this PC.
+	if err := lockConfigDir(); err != nil {
+		return true, 2
+	}
 	a, err := newApp(h.opts, appMode{platform: servicePlatform{}, logToFile: true})
 	if err != nil {
 		// Nowhere to print. Leave a trace next to the settings file.
@@ -250,6 +254,10 @@ func installService(opts options) int {
 		fmt.Fprintln(os.Stderr, "Cannot find the path of this program:", err)
 		return 1
 	}
+	if err := checkProgramFolder(exe); err != nil {
+		fmt.Fprintln(os.Stderr, "Cannot set up the service:", err)
+		return 1
+	}
 	m, ok := connectServiceManager()
 	if !ok {
 		return 1
@@ -285,7 +293,13 @@ func installService(opts options) int {
 	}
 	defer s.Close()
 
-	shareConfigDir()
+	// Only SYSTEM and Administrators may change the settings folder while
+	// the service runs. Users change the settings on the settings page.
+	if err := lockConfigDir(); err != nil {
+		fmt.Fprintln(os.Stderr, "Cannot protect the settings folder:", err)
+		fmt.Fprintln(os.Stderr, "The service is installed but not started. Fix the problem above and run install again.")
+		return 1
+	}
 
 	// The service and the tray program cannot run at the same time: both want
 	// the sound card and the settings page address.
@@ -339,6 +353,11 @@ func uninstallService() int {
 		fmt.Fprintln(os.Stderr, "Cannot remove the service:", err)
 		return 1
 	}
+	// Without the service, the tray program saves the settings as the
+	// signed-in user, so users may change the folder again.
+	if err := shareConfigDir(); err != nil {
+		fmt.Fprintln(os.Stderr, "Note: could not let all users change", config.Dir()+":", err)
+	}
 	fmt.Println("Service removed. Your settings are kept in " + config.Dir() + ".")
 	return 0
 }
@@ -350,20 +369,4 @@ func pageAddr(opts options) string {
 	}
 	cfg, _, _ := config.Load(opts.configPath)
 	return cfg.ListenAddr
-}
-
-// shareConfigDir lets every user of this PC change the settings folder. The
-// service creates files there as the SYSTEM account; without this, the tray
-// program of a normal user could read but not save the settings.
-func shareConfigDir() {
-	dir := config.Dir()
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
-	}
-	// S-1-5-32-545 is the built-in Users group, whatever the Windows language.
-	cmd := exec.Command("icacls", dir, "/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/C", "/Q")
-	procutil.HideWindow(cmd)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		fmt.Fprintf(os.Stderr, "Note: could not open up %s for all users: %v %s\n", dir, err, strings.TrimSpace(string(out)))
-	}
 }

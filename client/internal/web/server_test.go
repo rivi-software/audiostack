@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -17,9 +18,17 @@ import (
 	"audiostack-link/internal/store"
 )
 
-type fakePlatform struct{ startWithOS bool }
+type fakePlatform struct {
+	startWithOS bool
+	mode        string // "" is console
+}
 
-func (p *fakePlatform) Mode() string               { return "console" }
+func (p *fakePlatform) Mode() string {
+	if p.mode == "" {
+		return "console"
+	}
+	return p.mode
+}
 func (p *fakePlatform) StartWithOSSupported() bool { return true }
 func (p *fakePlatform) StartWithOSEnabled() bool   { return p.startWithOS }
 func (p *fakePlatform) CanOpen() bool              { return false }
@@ -182,6 +191,23 @@ func TestPutConfigRejectsBadValues(t *testing.T) {
 	}
 	if s.Store.Get() != config.Default() {
 		t.Errorf("a rejected save changed the config: %+v", s.Store.Get())
+	}
+}
+
+func TestServiceRefusesANewRecordingFolder(t *testing.T) {
+	s, h := newServer(t)
+	s.Platform = &fakePlatform{mode: "service"}
+	dir := filepath.Join(t.TempDir(), "elsewhere")
+	rec := do(h, "PUT", "/api/config", `{"recordDir":`+strconv.Quote(dir)+`}`)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "recording folder") {
+		t.Fatalf("got %d %s, want 400 about the recording folder", rec.Code, rec.Body)
+	}
+	if s.Store.Get().RecordDir != "" {
+		t.Errorf("recording folder changed: %q", s.Store.Get().RecordDir)
+	}
+	// The page sends the folder it shows with every save: the same value is fine.
+	if rec := do(h, "PUT", "/api/config", `{"recordDir":"","name":"Studio A"}`); rec.Code != http.StatusOK {
+		t.Errorf("unchanged folder refused: %d %s", rec.Code, rec.Body)
 	}
 }
 
