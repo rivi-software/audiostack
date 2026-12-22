@@ -67,6 +67,37 @@ export interface LoggerStatus {
   droppedFiles: number;
 }
 
+/** Something the RadioTools connection has to tell: it becomes an event. */
+export interface OnDemandNotice {
+  /** Increases with every notice, also over a restart of the engine. */
+  id: number;
+  level: 'info' | 'warning';
+  /** Event type: ondemand_attached, ondemand_skipped, ondemand_failed or ondemand_recovered. */
+  type: string;
+  message: string;
+}
+
+/** Recordings for RadioTools, cut from the logger's hour files. Only present while the connection is on. */
+export interface OnDemandStatus {
+  /** When RadioTools' planning was last read. Null until it worked once since the engine started. */
+  scheduleReadAt: string | null;
+  /** What does not work now: the planning read, a cut or an upload. Null when all is well. */
+  lastError: string | null;
+  lastErrorAt: string | null;
+  /** Recordings added since the engine started. */
+  attached: number;
+  lastAttachedAt: string | null;
+  /** Title of the broadcast that got the last recording. */
+  lastAttachedTitle: string | null;
+  /** Broadcasts that are over or on air and still have to get their recording. */
+  waiting: number;
+  /** Hour files that are stored already, kept on the server for a broadcast that still needs them. */
+  keptFiles: number;
+  keptBytes: number;
+  /** The latest notices, oldest first. */
+  notices: OnDemandNotice[];
+}
+
 export interface HlsOutputStatus {
   enabled: boolean;
   /** Seconds since a playlist was last written. Null before the first write. */
@@ -128,6 +159,8 @@ export interface StationRuntime {
   refusedListeners?: number;
   /** Missing from engines older than the logger. */
   logger?: LoggerStatus;
+  /** Missing while the station has no RadioTools connection. */
+  onDemand?: OnDemandStatus;
 }
 
 /** Desired state the controller pushes to the engine. */

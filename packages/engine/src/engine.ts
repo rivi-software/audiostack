@@ -344,6 +344,8 @@ export class Engine {
         snapshot.error = refused.error;
       }
       snapshot.logger = this.logger.status(station);
+      const onDemand = this.logger.onDemandStatus(station);
+      if (onDemand) snapshot.onDemand = onDemand;
       return snapshot;
     });
     return {

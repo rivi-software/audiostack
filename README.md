@@ -7,6 +7,7 @@ A streaming stack for radio stations. Studios send audio over SRT; the server ke
 - Icecast streams in MP3, AAC-LC, HE-AAC v1/v2, Opus, Ogg Vorbis and FLAC. HLS in AAC, HE-AAC, MP3 and FLAC, as one adaptive playlist per station.
 - A listener limit per station, counted over Icecast and HLS together.
 - An optional audio logger per station: one file per hour, uploaded to S3-compatible object storage.
+- An optional connection to RadioTools per station: the recording of every aired broadcast is cut from the logger's files and added to RadioTools as its on-demand recording.
 - HTTPS everywhere, with certificates that renew by themselves.
 - A program for the studio computer, [AudioStack Link](client/README.md), that sends a sound card to the server, keeps a safety recording, and shows how well the line holds up. It comes as one installer for Windows and as a menu bar app for macOS.
 
@@ -110,7 +111,7 @@ What a change costs:
 
 | Change | Effect |
 | --- | --- |
-| Silence settings, listener limits, PostHog settings, choosing a source by hand, replacing the emergency file, logger on or off, logger storage | Applied live. Nothing is interrupted. |
+| Silence settings, listener limits, PostHog settings, choosing a source by hand, replacing the emergency file, logger on or off, logger storage, the RadioTools connection | Applied live. Nothing is interrupted. |
 | Inputs, streams, station name, logger format, setting up or removing logger storage | That station restarts, which takes a few seconds. Other stations are not touched. |
 
 During a restart, listeners on MP3 and AAC mounts stay connected: Icecast plays them a copy of the emergency file and moves them back when the station returns.
@@ -126,7 +127,7 @@ PostHog is set per station: open a station and go to **Analytics**. Every statio
 | `listener_session_started` | A listener has stayed longer than the noise threshold (5 s) | `station_slug`, `stream_name`, `protocol` (`icecast` or `hls`), `codec`, `bitrate_kbps`, `player`, `user_agent`, `$referrer` |
 | `listener_session_ended` | The listener left | The same, plus `duration_seconds` |
 | `listeners_snapshot` | Every 5 minutes, per stream and per station | `scope` (`stream` or `station`), `listeners` |
-| `station_event` | Failover, input lost or back, silence, restart, station full. Also when the engine or Icecast goes down or comes back, once per PostHog project | `type`, `level`, `message` |
+| `station_event` | Failover, input lost or back, silence, restart, station full, logger and RadioTools problems. Also when the engine or Icecast goes down or comes back, once per PostHog project | `type`, `level`, `message` |
 
 Listeners are anonymous. Their id is a salted hash of address and player, and no person profiles are created. The address itself is only sent when "send IP" is on, so that PostHog can add country and city.
 
@@ -153,6 +154,28 @@ A new file starts at the top of every hour, and also when recording starts or th
 The engine uploads a file as soon as it is finished, and deletes it from the server once it is stored. When uploads fail, files wait in the `audiostack_engine-data` volume and are retried, up to `LOGGER_BACKLOG_MB` per station (10 GB by default); past that the oldest are deleted. Failed uploads, recovery, lost files and write errors appear under Events and go to the alert webhook. The bucket's own lifecycle rules decide how long recordings are kept.
 
 Sizes per hour: about 58 MB at 128 kbps MP3, and about 400 MB for FLAC.
+
+#### On-demand recordings in RadioTools
+
+[RadioTools](https://rivi.software) plans a station's broadcasts and can hold one on-demand recording per broadcast that has aired. With a RadioTools connection, AudioStack makes that recording by itself: once a broadcast is over, it cuts the broadcast out of the logger's hour files, uploads the cut to the station's media library in RadioTools and attaches it to the broadcast. The recording arrives **unpublished**: someone at the station listens and publishes it in RadioTools. AudioStack never publishes one.
+
+The connection is an addition to the logger, not a replacement: it works while the logger records the station in **MP3** and has its storage set up, and does nothing while "Record this station" is off. The upload to object storage goes on as before. MP3 is the one logger format RadioTools' media library takes, and it is cut without encoding it again, so nothing is lost in quality. With another format the dashboard refuses to switch the connection on.
+
+1. In RadioTools, open **Planning › On demand** and tick each show that should get its recordings under **Automatic recordings**. Then create a credential of the type **AudioStack** under **Settings › Credentials**. It has the scopes `schedule:read`, `schedule:write`, `content:read` and `content:write`, and not `publish:write`.
+2. In AudioStack, open the station, go to **Logger**, and under **RadioTools** fill in the address (for example `https://app.radiotools.example`), the station's id in RadioTools and the token.
+3. Save, and press **Test connection**. It reads the station's planning, and says what to check when that fails: the address, the token or the station id.
+4. Switch on **Add recordings to RadioTools** and save. Nothing restarts.
+
+What happens then:
+
+- Every five minutes the engine reads the planning. A broadcast gets a recording when its show asks for it in RadioTools, it has aired (it is over, was not cancelled and is not on air any more), and it has no recording yet. A broadcast that has one keeps it, also when someone adds one while AudioStack is uploading: theirs wins.
+- The recording follows the planned start and end of the broadcast, to the second, and appears in RadioTools a few minutes after the end. A broadcast that runs over is cut at its planned end.
+- Hour files that such a broadcast needs stay on the server after their upload to object storage, until the recording is in RadioTools. They count for `LOGGER_BACKLOG_MB`, which still deletes the oldest files first. The Logger tab shows how many are kept.
+- A recording with a hole is worse than none. When more than 60 seconds of a broadcast are in no hour file (the logger was off, the server was down), nothing is uploaded and a warning says how much is missing. A gap of a few seconds, as a station restart leaves, is fine.
+- RadioTools takes recordings of up to six hours and 500 MB. A longer or larger broadcast gets none, with a warning. At 128 kbps six hours fit; at 256 kbps and more, about four hours do.
+- When RadioTools cannot be reached or refuses an upload, the broadcast is tried again, after 2, 4, 8 minutes and so on up to an hour, until 24 hours after its end. Then it is given up on and its files are released.
+
+A failure, the recovery, every broadcast that got no recording and every recording that was added appear under Events; failures, recoveries and broadcasts without a recording also go to the alert webhook. The token is stored with the station, like the storage secret of the logger, and is sent to nothing but the address you filled in.
 
 ### Alerts and now playing
 
@@ -232,7 +255,7 @@ The repository is a Bun workspace.
 ```bash
 bun install
 bun run typecheck
-bun test packages/engine        # supervisor logic, against a stand-in for Liquidsoap
+bun test packages/engine        # supervisor logic, against stand-ins for Liquidsoap, S3 and RadioTools
 cd packages/web && bun run mock # a mock API, to work on the dashboard alone
 ```
 
@@ -308,6 +331,7 @@ Good to know:
 - **Listener limits** are kept by the engine: Icecast asks it before it lets a listener onto a station that has a limit. While the engine is restarting or being updated, Icecast lets every listener in, so a station can end up over its limit for a while. An HLS listener keeps their place until about 40 seconds after they stop listening. Anyone can use up a limit by opening enough connections. `ICECAST_MAX_CLIENTS` in `.env` is a separate limit, on all Icecast connections of the server together.
 - **Port 8000** is closed to the outside by default. If you open it (`ICECAST_BIND=0.0.0.0`), listeners who use it over IPv6 are logged with an internal address.
 - **Audio logger**: a file in progress lives on the server's disk until its hour is over. If the server is lost, so is that hour. A logger file is what the station sends out, before Icecast and HLS: it does not prove what listeners received.
+- **Recordings for RadioTools** are cut from the hour files on the server, not from object storage: a broadcast whose files are gone from the server (lost with the server, or deleted because `LOGGER_BACKLOG_MB` was reached) gets no recording. A recording can open with a few milliseconds that a player skips, because it starts in the middle of an MP3 stream. An upload that RadioTools ends up not using, because someone added a recording at the same moment, stays in its media library as an unused file.
 - **Clock drift** between a studio and the server is corrected by resampling by up to 500 ppm. That code was adapted from zwfm-liquidsoap and has run here for minutes, not for days.
 
 ## Credits

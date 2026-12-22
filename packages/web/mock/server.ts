@@ -30,6 +30,7 @@ import {
   newStationInput,
   slugify,
   loggerConfigured,
+  radioToolsActive,
   loggerObjectKey,
   type ApiError,
   type ClientConfig,
@@ -130,6 +131,14 @@ function seed(): void {
     },
   };
 
+  // ... and adds the recordings of its shows to RadioTools.
+  noord.radiotools = {
+    enabled: true,
+    url: 'https://app.radiotools.example',
+    stationId: '5f0c2a9e-7b1d-4c3a-9e2f-1a2b3c4d5e6f',
+    token: 'rtm_mockRadioToolsToken000000000000000000001',
+  };
+
   stations.push(noord, jazz);
   for (const input of noord.inputs) inputSim.set(input.id, { connected: true, silent: false, since: Date.now() - 6 * 3600_000 });
   for (const input of jazz.inputs) inputSim.set(input.id, { connected: false, silent: false, since: Date.now() });
@@ -205,6 +214,20 @@ function runtimeOf(station: Station): StationRuntime {
       lastError: null,
       lastErrorAt: null,
       droppedFiles: 0,
+    };
+  }
+  if (radioToolsActive(station)) {
+    base.onDemand = {
+      scheduleReadAt: new Date(now - 140_000).toISOString(),
+      lastError: null,
+      lastErrorAt: null,
+      attached: 4,
+      lastAttachedAt: new Date(now - 47 * 60_000).toISOString(),
+      lastAttachedTitle: 'Noord in de Ochtend',
+      waiting: station.enabled ? 1 : 0,
+      keptFiles: 2,
+      keptBytes: 2 * 57_600_000,
+      notices: [],
     };
   }
   if (!station.enabled) return base;
@@ -793,6 +816,12 @@ async function handleApi(req: Request, path: string, url: URL): Promise<Response
       return station.logger.storage.secretAccessKey.length >= 20
         ? json({ ok: true })
         : json({ ok: false, error: 'SignatureDoesNotMatch: The request signature we calculated does not match the signature you provided.' });
+    }
+    if (rest === '/radiotools/test' && method === 'POST') {
+      await Bun.sleep(500);
+      return station.radiotools.token.startsWith('rtm_')
+        ? json({ ok: true })
+        : json({ ok: false, error: 'RadioTools refused the token for this station (403). Check the token, its scopes (schedule:read, schedule:write, content:read, content:write) and the station id' });
     }
     if (rest === '/posthog/test' && method === 'POST') {
       await Bun.sleep(500);
