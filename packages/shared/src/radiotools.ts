@@ -163,6 +163,13 @@ export function describeRadioToolsError(err: unknown): string {
   }
 }
 
+/** The address without the slashes at its end, read from the end so a long run of them costs one pass. */
+function withoutTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url.charCodeAt(end - 1) === 47) end -= 1;
+  return url.slice(0, end);
+}
+
 /**
  * Talks to one station in RadioTools with a machine credential.
  *
@@ -183,7 +190,7 @@ export class RadioToolsClient {
   private readonly finalizeTimeoutMs: number;
 
   constructor(settings: Pick<RadioToolsSettings, 'url' | 'stationId' | 'token'>, options: RadioToolsClientOptions = {}) {
-    this.base = settings.url.replace(/\/+$/, '');
+    this.base = withoutTrailingSlashes(settings.url);
     this.stationId = encodeURIComponent(settings.stationId);
     this.token = settings.token;
     this.timeoutMs = options.timeoutMs ?? 30_000;
