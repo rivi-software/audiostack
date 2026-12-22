@@ -1,4 +1,17 @@
-import { CODEC_INFO, LOGGER_CODEC, LOGGER_FILE_INFO, LOGGER_FORMATS, loggerConfigured, loggerObjectKey, type LoggerFormat, type LoggerSettings, type ObjectStorage } from '@audiostack/shared';
+import {
+  CODEC_INFO,
+  LOGGER_CODEC,
+  LOGGER_FILE_INFO,
+  LOGGER_FORMATS,
+  loggerConfigured,
+  loggerObjectKey,
+  RADIOTOOLS_LOGGER_FORMAT,
+  radioToolsActive,
+  type LoggerFormat,
+  type LoggerSettings,
+  type ObjectStorage,
+  type RadioToolsSettings,
+} from '@audiostack/shared';
 import { TestButton } from '../../components/TestButton.tsx';
 import { formatAgo, formatBytes, formatCount, plural } from '../../lib/format.ts';
 import { useStationRuntime } from '../../lib/live.tsx';
@@ -34,6 +47,18 @@ export function LoggerTab() {
   const example = loggerObjectKey(storage.prefix, draft.slug || station.slug, topOfHour(), logger.format);
 
   const savedConfigured = loggerConfigured(station.logger);
+
+  const radiotools = draft.radiotools;
+  const setRadioTools = (change: Partial<RadioToolsSettings>) => update((d) => ({ ...d, radiotools: { ...d.radiotools, ...change } }));
+  const onDemand = runtime?.onDemand;
+  const savedConnection = station.radiotools.url !== '' && station.radiotools.stationId !== '' && station.radiotools.token !== '';
+  const radioToolsBadge: { tone: Tone; text: string } = !station.radiotools.enabled
+    ? { tone: 'neutral', text: 'Off' }
+    : !radioToolsActive(station) || !station.enabled
+      ? { tone: 'warning', text: 'Waiting for the logger' }
+      : onDemand?.lastError
+        ? { tone: 'warning', text: 'Failing' }
+        : { tone: 'good', text: 'Connected' };
   const badge: { tone: Tone; text: string } | null = !status
     ? null
     : status.writeError || (status.lastError && status.pendingFiles > 0)
@@ -79,7 +104,7 @@ export function LoggerTab() {
             </Alert>
           ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Format" hint="Changing the format restarts the station.">
+            <Field label="Format" hint={radiotools.enabled && logger.format !== RADIOTOOLS_LOGGER_FORMAT ? 'Changing the format restarts the station. RadioTools needs MP3.' : 'Changing the format restarts the station.'}>
               <Select value={logger.format} onChange={setFormat} options={LOGGER_FORMATS.map((f) => ({ value: f, label: LOGGER_FILE_INFO[f].label }))} />
             </Field>
             <Field label="Bitrate" hint={`About ${formatBytes(bytesPerHour)} per hour.`} error={errors['logger.bitrate']}>
@@ -153,6 +178,92 @@ export function LoggerTab() {
               disabled={dirty || !savedConfigured}
               disabledHint={dirty ? 'Save first. The test uses the saved settings.' : 'Fill in and save the storage to test it.'}
               okText="A test file was written to the bucket."
+            />
+          </div>
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="RadioTools"
+          description="Adds the recording of every aired broadcast to RadioTools as its on-demand recording, for the shows that ask for it there. The recording is cut from the hour files above, and arrives unpublished: someone at the station publishes it in RadioTools."
+          actions={<StatusBadge tone={radioToolsBadge.tone}>{radioToolsBadge.text}</StatusBadge>}
+        />
+        <div className="space-y-4 p-4">
+          <Toggle
+            label="Add recordings to RadioTools"
+            checked={radiotools.enabled}
+            onChange={(enabled) => setRadioTools({ enabled })}
+            description="An addition to the logger: it works while the logger records this station in MP3 and has its storage set up. Applied live. Hour files that a broadcast still needs stay on the server after their upload, until its recording is in RadioTools."
+          />
+          {errors['radiotools.enabled'] ? (
+            <Alert tone="warning" title="The logger is not ready for this">
+              {errors['radiotools.enabled']}.
+            </Alert>
+          ) : radiotools.enabled && !logger.enabled ? (
+            <Alert tone="warning" title="The logger is off">
+              Nothing is added to RadioTools while "Record this station" is off.
+            </Alert>
+          ) : null}
+          {onDemand?.lastError ? (
+            <Alert tone="warning" title="The last attempt failed">
+              {onDemand.lastError}. It is tried again.
+            </Alert>
+          ) : null}
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Address" hint="Where your station signs in to RadioTools." error={errors['radiotools.url']}>
+              <TextInput type="url" value={radiotools.url} onChange={(url) => setRadioTools({ url: url.trim() })} placeholder="https://app.radiotools.example" spellCheck={false} />
+            </Field>
+            <Field label="Station ID" hint="The id of the station in RadioTools." error={errors['radiotools.stationId']}>
+              <TextInput
+                value={radiotools.stationId}
+                onChange={(stationId) => setRadioTools({ stationId: stationId.trim().toLowerCase() })}
+                placeholder="00000000-0000-0000-0000-000000000000"
+                mono
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </Field>
+            <div className="sm:col-span-2">
+              <Field
+                label="Token"
+                hint="A credential from Settings › Credentials in RadioTools, with the scopes schedule:read, schedule:write, content:read and content:write. Leave publish:write out."
+                error={errors['radiotools.token']}
+              >
+                <TextInput type="password" value={radiotools.token} onChange={(token) => setRadioTools({ token: token.trim() })} mono spellCheck={false} autoComplete="new-password" />
+              </Field>
+            </div>
+          </div>
+          {onDemand ? (
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 border-t border-line pt-4 sm:grid-cols-4">
+              <Stat label="Planning read" title="When RadioTools' planning was last read">
+                {onDemand.scheduleReadAt ? formatAgo(onDemand.scheduleReadAt) : 'Not yet'}
+              </Stat>
+              <Stat label="Waiting" title="Broadcasts that are over or on air and still have to get their recording">
+                {onDemand.waiting === 0 ? 'None' : plural(onDemand.waiting, 'broadcast')}
+              </Stat>
+              <Stat label="Added" title="Recordings added since the engine started">
+                {formatCount(onDemand.attached)}
+              </Stat>
+              <Stat label="Last added" title={onDemand.lastAttachedTitle ?? undefined}>
+                {onDemand.lastAttachedAt ? formatAgo(onDemand.lastAttachedAt) : 'Not yet'}
+              </Stat>
+              <Stat label="Kept for RadioTools" title="Hour files that are uploaded already and stay on the server for a broadcast that still needs them">
+                {onDemand.keptFiles === 0 ? 'None' : `${formatCount(onDemand.keptFiles)} (${formatBytes(onDemand.keptBytes)})`}
+              </Stat>
+            </dl>
+          ) : null}
+          <div className="border-t border-line pt-4 text-[13px] text-ink-3">
+            A broadcast gets its recording a few minutes after it ends. One with more than a minute of audio missing gets none, and neither does one over six hours or 500 MB; the reason appears under Events. A broadcast that already has
+            a recording in RadioTools keeps it.
+          </div>
+          <div className="border-t border-line pt-4">
+            <TestButton
+              path={`/stations/${station.id}/radiotools/test`}
+              label="Test connection"
+              disabled={dirty || !savedConnection}
+              disabledHint={dirty ? 'Save first. The test uses the saved settings.' : 'Fill in and save the address, the station id and the token to test them.'}
+              okText="RadioTools answered with the station's planning."
             />
           </div>
         </div>

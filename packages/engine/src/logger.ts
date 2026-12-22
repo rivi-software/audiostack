@@ -8,10 +8,12 @@ import {
   s3Options,
   type LoggerOutputStatus,
   type LoggerStatus,
+  type OnDemandStatus,
   type Station,
 } from '@audiostack/shared';
 import { S3Client } from 'bun';
 import { config } from './config.ts';
+import { KEPT_DIR, OnDemand } from './ondemand.ts';
 
 /**
  * A file left in recording/ that has not been written to for this long has no
@@ -35,12 +37,19 @@ interface Track {
   droppedFiles: number;
   failures: number;
   retryAt: number;
+  /** Stored files that stay on the server for a broadcast RadioTools still has to get. */
+  keptFiles: number;
+  keptBytes: number;
 }
 
 interface Finished {
   name: string;
   path: string;
   size: number;
+  /** When the file was last written to: the end of its audio. */
+  endMs: number;
+  /** Stored in the bucket already, and kept for RadioTools. */
+  stored: boolean;
 }
 
 function message(err: unknown): string {
@@ -58,6 +67,10 @@ function message(err: unknown): string {
  * Files stay on disk while uploads fail, up to a limit per station. Each
  * station uploads on its own, so one slow or broken bucket holds up no other
  * station.
+ *
+ * A station with a RadioTools connection keeps a stored file (in kept/) for
+ * as long as a broadcast that still has to get its recording needs it, within
+ * the same limit. Without the connection a stored file is deleted at once.
  */
 export class LoggerUploader {
   private readonly tracks = new Map<string, Track>();
@@ -67,6 +80,8 @@ export class LoggerUploader {
     private readonly stations: () => Station[],
     /** What the station process reports about its recorder, if it runs. */
     private readonly live: (stationId: string) => LoggerOutputStatus | undefined,
+    /** Adds the recordings of aired broadcasts to RadioTools, from the files this keeps. */
+    private readonly onDemand: OnDemand = new OnDemand(),
   ) {}
 
   start(): void {
@@ -93,6 +108,8 @@ export class LoggerUploader {
         droppedFiles: 0,
         failures: 0,
         retryAt: 0,
+        keptFiles: 0,
+        keptBytes: 0,
       };
       this.tracks.set(stationId, track);
     }
@@ -116,6 +133,7 @@ export class LoggerUploader {
   /** A station was deleted: its files go with it. */
   async remove(stationId: string): Promise<void> {
     this.tracks.delete(stationId);
+    this.onDemand.forget(stationId);
     await rm(this.dir(stationId), { recursive: true, force: true });
   }
 
@@ -134,11 +152,20 @@ export class LoggerUploader {
       return;
     }
     await this.collectOrphans(station, dir);
-    let files = await this.finished(dir);
-    files = await this.trim(station, track, files);
+    const kept = await this.release(station, await this.finished(join(dir, KEPT_DIR), true));
+    const all = await this.trim(station, track, [...kept, ...(await this.finished(dir))]);
+    const files = all.filter((f) => !f.stored);
     track.pendingFiles = files.length;
     track.pendingBytes = files.reduce((sum, f) => sum + f.size, 0);
+    track.keptFiles = all.length - files.length;
+    track.keptBytes = all.reduce((sum, f) => sum + (f.stored ? f.size : 0), 0);
 
+    await this.upload(station, track, dir, files);
+    // After the uploads, in the same turn: no file moves while a broadcast is cut from it.
+    await this.onDemand.run(station, dir, this.live(station.id)?.file ?? '');
+  }
+
+  private async upload(station: Station, track: Track, dir: string, files: Finished[]): Promise<void> {
     if (!loggerConfigured(station.logger) || files.length === 0) return;
     if (Date.now() < track.retryAt) return;
 
@@ -157,7 +184,14 @@ export class LoggerUploader {
         console.warn(`logger: ${station.slug}: ${track.lastError}`);
         return;
       }
-      await rm(file.path, { force: true });
+      if (this.onDemand.needs(station, parsed.startedAt.getTime(), file.endMs)) {
+        await mkdir(join(dir, KEPT_DIR), { recursive: true });
+        await rename(file.path, join(dir, KEPT_DIR, file.name));
+        track.keptFiles += 1;
+        track.keptBytes += file.size;
+      } else {
+        await rm(file.path, { force: true });
+      }
       track.failures = 0;
       track.retryAt = 0;
       track.lastError = null;
@@ -184,29 +218,45 @@ export class LoggerUploader {
     }
   }
 
-  /** Finished files, oldest first. */
-  private async finished(dir: string): Promise<Finished[]> {
+  /** Finished files, oldest first: those waiting for upload in `dir`, or the stored ones in kept/. */
+  private async finished(dir: string, stored = false): Promise<Finished[]> {
     const files: Finished[] = [];
     for (const name of await list(dir)) {
       if (!parseLoggerFileName(name)) continue;
       const path = join(dir, name);
       const info = await stat(path).catch(() => null);
-      if (info?.isFile()) files.push({ name, path, size: info.size });
+      if (info?.isFile()) files.push({ name, path, size: info.size, endMs: info.mtimeMs, stored });
     }
-    return files.sort((a, b) => parseInt(a.name, 10) - parseInt(b.name, 10));
+    return files.sort(oldestFirst);
   }
 
-  /** Keep the backlog under its limit by deleting the oldest files. */
+  /** Delete the stored files that no broadcast needs any more. All of them, once the RadioTools connection is off. */
+  private async release(station: Station, kept: Finished[]): Promise<Finished[]> {
+    const needed: Finished[] = [];
+    for (const file of kept) {
+      if (this.onDemand.needs(station, parseInt(file.name, 10) * 1000, file.endMs)) needed.push(file);
+      else await rm(file.path, { force: true });
+    }
+    return needed;
+  }
+
+  /** Keep what is on disk under its limit by deleting the oldest files, stored or not. */
   private async trim(station: Station, track: Track, files: Finished[]): Promise<Finished[]> {
     let total = files.reduce((sum, f) => sum + f.size, 0);
-    const kept = [...files];
+    const kept = [...files].sort(oldestFirst);
     while (kept.length > 0 && total > config.loggerBacklogBytes) {
       const oldest = kept.shift();
       if (!oldest) break;
       await rm(oldest.path, { force: true });
       total -= oldest.size;
-      track.droppedFiles += 1;
-      console.warn(`logger: ${station.slug}: backlog over ${Math.round(config.loggerBacklogBytes / 1048576)} MiB, deleted ${oldest.name} without upload`);
+      const limit = `${Math.round(config.loggerBacklogBytes / 1048576)} MiB`;
+      if (oldest.stored) {
+        // It is in the bucket: only the broadcast that needed it loses its recording, and says so itself.
+        console.warn(`logger: ${station.slug}: backlog over ${limit}, deleted ${oldest.name}, which was kept for RadioTools`);
+      } else {
+        track.droppedFiles += 1;
+        console.warn(`logger: ${station.slug}: backlog over ${limit}, deleted ${oldest.name} without upload`);
+      }
     }
     return kept;
   }
@@ -229,10 +279,20 @@ export class LoggerUploader {
     };
   }
 
+  /** The RadioTools connection of a station, undefined while it has none. */
+  onDemandStatus(station: Station): OnDemandStatus | undefined {
+    const track = this.track(station.id);
+    return this.onDemand.status(station, { files: track.keptFiles, bytes: track.keptBytes });
+  }
+
   /** Make sure the base directory exists. */
   async prepare(): Promise<void> {
     await mkdir(config.loggerDir, { recursive: true });
   }
+}
+
+function oldestFirst(a: Finished, b: Finished): number {
+  return parseInt(a.name, 10) - parseInt(b.name, 10);
 }
 
 async function exists(path: string): Promise<boolean> {

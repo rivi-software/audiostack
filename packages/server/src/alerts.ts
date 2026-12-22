@@ -5,7 +5,7 @@ import { getSettings } from './settings.ts';
 import { listStations } from './stations.ts';
 
 /** Good news worth a notification, next to every warning and error. */
-const RECOVERIES = new Set(['on_air', 'input_connected', 'input_audio', 'output_up', 'engine_up', 'icecast_up', 'logger_upload_recovered']);
+const RECOVERIES = new Set(['on_air', 'input_connected', 'input_audio', 'output_up', 'engine_up', 'icecast_up', 'logger_upload_recovered', 'ondemand_recovered']);
 
 async function postWebhook(url: string, body: unknown): Promise<{ ok: boolean; error?: string }> {
   try {

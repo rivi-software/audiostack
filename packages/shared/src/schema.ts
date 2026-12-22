@@ -204,6 +204,42 @@ export function loggerConfigured(logger: LoggerSettings): boolean {
   return logger.storage.bucket !== '';
 }
 
+/**
+ * A connection to RadioTools, RIVI's station workspace. With it, every aired
+ * broadcast of a show that asks for it is cut out of the logger's hour files
+ * and added to RadioTools as that broadcast's on-demand recording, unpublished.
+ */
+export const RadioToolsSchema = z.object({
+  /** Add recordings to RadioTools. Needs a logger that records in MP3. */
+  enabled: z.boolean(),
+  /** Address of RadioTools, for example "https://app.radiotools.example". */
+  url: z.union([z.literal(''), z.url({ protocol: /^https?$/ }).max(300)]),
+  /** The station's id in RadioTools, a UUID. */
+  stationId: z.union([z.literal(''), z.uuid()]),
+  /**
+   * A RadioTools credential with the scopes schedule:read, schedule:write,
+   * content:read and content:write. A secret, like the logger's secretAccessKey.
+   */
+  token: z.string().trim().max(500),
+});
+export type RadioToolsSettings = z.infer<typeof RadioToolsSchema>;
+
+export const DEFAULT_RADIOTOOLS: RadioToolsSettings = { enabled: false, url: '', stationId: '', token: '' };
+
+/** The only logger format RadioTools' media library takes as it is recorded. */
+export const RADIOTOOLS_LOGGER_FORMAT: LoggerFormat = 'mp3';
+
+/**
+ * The station adds recordings to RadioTools: the connection is switched on and
+ * filled in, and the logger records in a format RadioTools takes. Tolerates a
+ * station saved before the connection existed.
+ */
+export function radioToolsActive(station: { logger: LoggerSettings; radiotools?: RadioToolsSettings }): boolean {
+  const rt = station.radiotools;
+  if (!rt?.enabled || !rt.url || !rt.stationId || !rt.token) return false;
+  return station.logger.enabled && loggerConfigured(station.logger) && station.logger.format === RADIOTOOLS_LOGGER_FORMAT;
+}
+
 const StationBase = z.object({
   id: IdSchema,
   slug: SlugSchema,
@@ -231,6 +267,8 @@ const StationBase = z.object({
   icecastFallback: z.boolean(),
   posthog: PostHogSchema,
   logger: LoggerSchema,
+  /** Left out by a client from before the connection existed: no connection. */
+  radiotools: RadioToolsSchema.default(() => ({ ...DEFAULT_RADIOTOOLS })),
 });
 
 function checkStation(st: z.infer<typeof StationBase>, ctx: z.RefinementCtx): void {
@@ -277,11 +315,26 @@ function checkLogger(st: z.infer<typeof StationBase>, ctx: z.RefinementCtx): voi
   }
 }
 
+/** Only asked of what the dashboard saves, like checkPostHog. */
+function checkRadioTools(st: z.infer<typeof StationBase>, ctx: z.RefinementCtx): void {
+  const rt = st.radiotools;
+  if (!rt.enabled) return;
+  for (const field of ['url', 'stationId', 'token'] as const) {
+    if (rt[field] === '') ctx.addIssue({ code: 'custom', path: ['radiotools', field], message: 'Required for the RadioTools connection' });
+  }
+  // The connection is an addition to a logger that is set up: it cuts the logger's hour files.
+  if (!loggerConfigured(st.logger)) {
+    ctx.addIssue({ code: 'custom', path: ['radiotools', 'enabled'], message: 'Set up the logger and its storage first' });
+  } else if (st.logger.format !== RADIOTOOLS_LOGGER_FORMAT) {
+    ctx.addIssue({ code: 'custom', path: ['radiotools', 'enabled'], message: 'RadioTools takes MP3 recordings: set the logger format to MP3, or switch this off' });
+  }
+}
+
 /** Codec of the catalog each logger format records with. */
 export const LOGGER_CODEC: Record<LoggerFormat, Codec> = { mp3: 'mp3', aac: 'aac', opus: 'opus', flac: 'flac' };
 
 /** What the dashboard edits. `fallback` is managed by the upload endpoints, not by PUT. */
-export const StationInputSchema = StationBase.superRefine(checkStation).superRefine(checkPostHog).superRefine(checkLogger);
+export const StationInputSchema = StationBase.superRefine(checkStation).superRefine(checkPostHog).superRefine(checkLogger).superRefine(checkRadioTools);
 export type StationInput = z.infer<typeof StationInputSchema>;
 
 export const StationSchema = StationBase.extend({
@@ -353,6 +406,7 @@ export function newStationInput(name: string, slug: string, firstPort: number): 
     icecastFallback: true,
     posthog: { ...DEFAULT_POSTHOG },
     logger: { ...DEFAULT_LOGGER, storage: { ...DEFAULT_LOGGER.storage } },
+    radiotools: { ...DEFAULT_RADIOTOOLS },
   };
 }
 

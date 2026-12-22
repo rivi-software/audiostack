@@ -20,6 +20,7 @@ export function toInput(station: Station): StationInput {
     icecastFallback: station.icecastFallback,
     posthog: station.posthog,
     logger: station.logger,
+    radiotools: station.radiotools,
   };
 }
 
@@ -66,7 +67,7 @@ const TAB_PREFIXES: Record<StationTab, string[]> = {
   streams: ['streams', 'hls', 'maxListeners'],
   emergency: ['silence', 'icecastFallback'],
   analytics: ['posthog'],
-  logger: ['logger'],
+  logger: ['logger', 'radiotools'],
   settings: ['name', 'slug', 'description', 'genre', 'website', 'enabled', 'id'],
   logs: [],
 };

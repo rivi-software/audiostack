@@ -39,6 +39,7 @@ import { fallbackPath, removeFallback, removeStationMedia, storeFallback } from 
 import { HttpError, json, readJson, Router, type RequestContext } from './http.ts';
 import { monitor } from './monitor.ts';
 import { posthog } from './posthog.ts';
+import { testRadioTools } from './radiotools.ts';
 import { getSettings, saveSettings } from './settings.ts';
 import { recordFinishedUpdate, startUpdate, updateStatus } from './updates.ts';
 import {
@@ -393,6 +394,14 @@ router.add('POST', '/api/stations/:id/logger/test', async (ctx) => {
   const body = object(await ctx.req.json().catch(() => ({})));
   const candidate = { ...station.logger.storage, ...object(body.storage) } as typeof station.logger.storage;
   return json(await testObjectStorage(station, candidate));
+});
+
+// Like the logger test: unsaved connection settings in the body take precedence.
+router.add('POST', '/api/stations/:id/radiotools/test', async (ctx) => {
+  const station = getStation(ctx.params.id ?? '');
+  const body = object(await ctx.req.json().catch(() => ({})));
+  const candidate = { ...station.radiotools, ...object(body.radiotools) } as typeof station.radiotools;
+  return json(await testRadioTools(candidate));
 });
 
 // ---------------------------------------------------------------------------

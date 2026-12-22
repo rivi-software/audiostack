@@ -29,6 +29,8 @@ class Monitor {
   private resyncing = false;
   /** When each station last turned a listener away, by station id. */
   private readonly turnedAwayAt = new Map<string, number>();
+  /** The last RadioTools notice of each station that became an event, by station id. */
+  private readonly noticeSeen = new Map<string, number>();
 
   start(): void {
     setInterval(() => void this.tick(), 1000);
@@ -131,6 +133,16 @@ class Monitor {
       }
       if (!la.writeError && lb.writeError) recordEvent(id, 'error', 'logger_write_failed', `Logger cannot write its file: ${lb.writeError}`.slice(0, 1000));
     }
+
+    // What the RadioTools connection reports: recordings added and skipped, failures and recovery.
+    const notices = now.onDemand?.notices ?? [];
+    const newest = notices.at(-1)?.id ?? 0;
+    // Nothing known from before: do not report the past as news.
+    const seen = this.noticeSeen.get(id) ?? (before ? 0 : newest);
+    for (const notice of notices) {
+      if (notice.id > seen) recordEvent(id, notice.level, notice.type, notice.message.slice(0, 1000));
+    }
+    this.noticeSeen.set(id, Math.max(seen, newest));
 
     const a = before?.live ?? null;
     const b = now.live;
