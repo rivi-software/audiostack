@@ -39,6 +39,7 @@ flowchart LR
 | `icecast` | Icecast-KH (kh23), built from source. |
 | `server` | Dashboard and API, the database, listener statistics, PostHog, alerts. |
 | `proxy` | Caddy. Obtains and renews the HTTPS certificates. |
+| `updater` | Checks for new versions and installs them, for the dashboard. The only service with the Docker socket. |
 
 The engine and the controller are separate on purpose. Restarting or updating the dashboard never interrupts audio, and the engine starts its stations from its own saved state even when the controller is down.
 
@@ -170,7 +171,7 @@ curl -X POST https://stream.example.com:8443/api/public/stations/<station>/metad
 All commands run in the installation directory.
 
 ```bash
-sudo docker compose ps                  # state of the four services
+sudo docker compose ps                  # state of the five services
 sudo docker compose logs -f engine      # Liquidsoap output of every station
 sudo git pull && sudo docker compose up -d --build   # update to the latest code
 sudo docker compose restart server      # restart the dashboard; audio keeps running
@@ -185,6 +186,16 @@ AUDIOSTACK_VERSION=v1.2.0        # or main, latest, sha-<12 characters of the co
 ```
 
 Then update with `sudo git pull && sudo docker compose pull && sudo docker compose up -d`.
+
+**Update from the dashboard** under **Settings → Updates**. Pick a version (`main`, `latest` or a release), press **Check**, and the page lists the services that installing it would restart, and what listeners notice. Nothing restarts until you press **Install**. The update then:
+
+- with prebuilt images: pulls the images of that version, writes it to `AUDIOSTACK_VERSION` in `.env`, and if the installation directory is a clean git checkout, checks out the commit the images were built from, so `docker-compose.yml` matches them;
+- with images built on the server: fetches the code, checks out `main` or the release tag, and builds the images. This takes several minutes, during which everything keeps running. The checkout must have no local changes;
+- restarts only the services whose image changed, and waits until all of them are healthy. If one does not come up within five minutes, it puts back the previous images, `.env` and checkout, and starts those again.
+
+The outcome appears under Events and goes to the alert webhook. A check or update runs in a container of its own, `audiostack-update-<time>`, so `sudo docker logs` on it shows the whole output, also when the dashboard was restarted along the way.
+
+The `updater` service has the Docker socket, which is full control over the server. Only the controller can reach it, on a network of their own, with `UPDATER_TOKEN`, and it does nothing but check for and install a version of AudioStack from the registry in `.env`. `WEB_UPDATES=false` in `.env` turns updating from the dashboard off. A registry that needs a login (`docker login`) also needs `AUDIOSTACK_DOCKER_CONFIG` in `.env`, see [.env.example](.env.example). Installations from before the updater existed get it once with `sudo git pull && sudo docker compose up -d` (add `--build` when building on the server).
 
 **Back up** two volumes: `audiostack_server-data` (stations, users, listener history) and `audiostack_media` (emergency files). `audiostack_caddy-data` holds the certificates; it can be recreated, but keep it if you can.
 
@@ -213,6 +224,7 @@ The repository is a Bun workspace.
 | `packages/engine` | The engine agent, and `liq/lib.liq`, the Liquidsoap library every station script includes |
 | `packages/server` | The controller |
 | `packages/web` | The dashboard (React, Vite, Tailwind) |
+| `packages/updater` | The updater: checks for and installs new versions with Docker Compose |
 | `client` | AudioStack Link (Go), its Windows installer and its macOS app |
 | `docker`, `deploy`, `scripts` | Images, the Linux installer, test and helper scripts |
 | `.github/workflows` | CI and the release, on GitHub Actions |
@@ -237,7 +249,7 @@ CI runs on every pull request and on every push to `main`, in two places.
 | Job | What it does |
 | --- | --- |
 | Server packages | Type check, unit tests, dashboard build, and a generated station script checked by the Liquidsoap of the engine image. |
-| Whole stack in Docker | Builds the four images from `docker-compose.yml`, starts them with `docker compose`, and runs [scripts/smoke-test.sh](scripts/smoke-test.sh) against them, with an ffmpeg sending over SRT as the studio. On `main` and on version tags it also publishes the images (see below). |
+| Whole stack in Docker | Builds the five images from `docker-compose.yml`, starts them with `docker compose`, and runs [scripts/smoke-test.sh](scripts/smoke-test.sh) against them, with an ffmpeg sending over SRT as the studio. On `main` and on version tags it also publishes the images (see below). |
 
 GitHub Actions runs [ci.yml](.github/workflows/ci.yml), for AudioStack Link. It stays on GitHub because its installer is tested on Windows and its app is built on a Mac, and Depot CI has neither:
 
@@ -251,7 +263,7 @@ Run the Depot CI workflow on your own changes before pushing them: `depot ci run
 
 ### Images
 
-The build pushes the images to the private Depot registry, `kzms2z74wl.registry.depot.dev/audiostack`. Once they pass the smoke test, they are copied to the public `ghcr.io/rivi-software/audiostack`. Both have `proxy`, `icecast-kh`, `engine` and `server`, with these tags:
+The build pushes the images to the private Depot registry, `kzms2z74wl.registry.depot.dev/audiostack`. Once they pass the smoke test, they are copied to the public `ghcr.io/rivi-software/audiostack`. Both have `proxy`, `icecast-kh`, `engine`, `server` and `updater`, with these tags:
 
 | Tag | Points to |
 | --- | --- |
@@ -284,7 +296,7 @@ A tag with a suffix, such as `v1.2.0-rc.1`, gives a pre-release. If a run fails 
 
 Good to know:
 
-- The release does not touch a running server. To update a server, check out the new tag (`sudo git fetch --tags && sudo git checkout v1.2.0`) and run `sudo docker compose up -d --build`, or, with [prebuilt images](#running-it), set `AUDIOSTACK_VERSION=v1.2.0` in `.env` and run `sudo docker compose pull && sudo docker compose up -d`.
+- The release does not touch a running server. Update it from the dashboard (Settings → Updates), or by hand: check out the new tag (`sudo git fetch --tags && sudo git checkout v1.2.0`) and run `sudo docker compose up -d --build`, or, with [prebuilt images](#running-it), set `AUDIOSTACK_VERSION=v1.2.0` in `.env` and run `sudo docker compose pull && sudo docker compose up -d`.
 - The installer is not signed, so Windows shows a warning before it starts. Signing needs a code signing certificate.
 - The ffmpeg inside the installer is fixed in [client/installer/ffmpeg.env](client/installer/ffmpeg.env). A new ffmpeg is a change to that file.
 

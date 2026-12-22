@@ -18,6 +18,7 @@
  *   segments) as the HLS stream of every station, to try the HLS player with a real stream.
  *   Without it the mock has no HLS and the player reports that.
  */
+import { mockStartUpdate, mockUpdateStatus } from './updates.ts';
 import {
   DEFAULT_SETTINGS,
   FALLBACK_SOURCE,
@@ -607,6 +608,14 @@ async function handleApi(req: Request, path: string, url: URL): Promise<Response
   }
 
   if (!user) return fail(401, 'Not signed in.');
+
+  // ---- updates
+  if (path === '/updates' && method === 'GET') return json(mockUpdateStatus());
+  if ((path === '/updates/check' || path === '/updates/apply') && method === 'POST') {
+    const data = await body<{ version?: string }>(req);
+    const out = mockStartUpdate(path.endsWith('apply') ? 'apply' : 'check', data?.version);
+    return typeof out === 'string' ? fail(409, out) : json(out);
+  }
 
   // ---- system and live
   if (path === '/system' && method === 'GET') {

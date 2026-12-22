@@ -9,6 +9,7 @@ COPY package.json bun.lock ./
 COPY packages/shared/package.json packages/shared/
 COPY packages/engine/package.json packages/engine/
 COPY packages/server/package.json packages/server/
+COPY packages/updater/package.json packages/updater/
 COPY packages/web/package.json packages/web/
 RUN bun install --frozen-lockfile --filter @audiostack/engine --filter @audiostack/shared
 COPY packages/shared packages/shared

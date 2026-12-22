@@ -1,0 +1,14 @@
+{
+  "name": "@audiostack/updater",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "bun src/index.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test",
+    "build": "bun build src/index.ts --compile --outfile dist/audiostack-updater"
+  },
+  "dependencies": { "@audiostack/shared": "workspace:*" }
+}

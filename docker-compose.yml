@@ -9,6 +9,11 @@
 # Linux only: the proxy uses the host's network.
 name: audiostack
 
+# The commit an image was built from, which the dashboard shows. CI and the
+# updater set AUDIOSTACK_COMMIT.
+x-revision: &revision
+  org.opencontainers.image.revision: ${AUDIOSTACK_COMMIT:-}
+
 x-logging: &logging
   driver: json-file
   options:
@@ -23,7 +28,9 @@ services:
   # listener statistics depend on. It listens on ports 80, 443 and, while the
   # dashboard has no host name of its own, ADMIN_PORT.
   proxy:
-    build: ./docker/caddy
+    build:
+      context: ./docker/caddy
+      labels: *revision
     image: ${AUDIOSTACK_REGISTRY:-audiostack}/proxy:${AUDIOSTACK_VERSION:-local}
     restart: unless-stopped
     network_mode: host
@@ -50,7 +57,9 @@ services:
 
   # Icecast-KH: the classic HTTP streams (MP3, AAC, Opus, Vorbis, FLAC).
   icecast:
-    build: ./docker/icecast-kh
+    build:
+      context: ./docker/icecast-kh
+      labels: *revision
     image: ${AUDIOSTACK_REGISTRY:-audiostack}/icecast-kh:${AUDIOSTACK_VERSION:-local}
     restart: unless-stopped
     environment:
@@ -84,6 +93,7 @@ services:
     build:
       context: .
       dockerfile: docker/engine/Dockerfile
+      labels: *revision
     image: ${AUDIOSTACK_REGISTRY:-audiostack}/engine:${AUDIOSTACK_VERSION:-local}
     restart: unless-stopped
     environment:
@@ -116,6 +126,7 @@ services:
     build:
       context: .
       dockerfile: docker/server/Dockerfile
+      labels: *revision
     image: ${AUDIOSTACK_REGISTRY:-audiostack}/server:${AUDIOSTACK_VERSION:-local}
     restart: unless-stopped
     environment:
@@ -142,6 +153,8 @@ services:
       # Needed once, to create the first account in the dashboard.
       SETUP_CODE: ${SETUP_CODE:-}
       TZ: ${TZ:-Europe/Amsterdam}
+      UPDATER_URL: http://updater:9200
+      UPDATER_TOKEN: ${UPDATER_TOKEN:-${ENGINE_TOKEN}}
     ports:
       # The dashboard, for the proxy only.
       - "127.0.0.1:${DASHBOARD_LOCAL_PORT:-3000}:3000"
@@ -153,12 +166,40 @@ services:
       - icecast-config:/icecast-config
     networks:
       - audiostack
+      - updates
     depends_on:
       - engine
       - icecast
     logging: *logging
 
+  # Updater: checks for new versions and installs them, from the dashboard
+  # (Settings, Updates). It uses the Docker socket, which gives full control
+  # over this machine, so it is on a network of its own that only the
+  # controller shares, and it only does what its API offers: check for or
+  # install a version of AudioStack. WEB_UPDATES=false turns that off.
+  updater:
+    build:
+      context: .
+      dockerfile: docker/updater/Dockerfile
+      labels: *revision
+    image: ${AUDIOSTACK_REGISTRY:-audiostack}/updater:${AUDIOSTACK_VERSION:-local}
+    restart: unless-stopped
+    environment:
+      UPDATER_TOKEN: ${UPDATER_TOKEN:-${ENGINE_TOKEN}}
+      WEB_UPDATES: ${WEB_UPDATES:-true}
+      AUDIOSTACK_REGISTRY: ${AUDIOSTACK_REGISTRY:-}
+      AUDIOSTACK_VERSION: ${AUDIOSTACK_VERSION:-local}
+      HOST_DOCKER_SOCKET: ${DOCKER_SOCKET:-/var/run/docker.sock}
+      HOST_DOCKER_CONFIG: ${AUDIOSTACK_DOCKER_CONFIG:-}
+    volumes:
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+    networks:
+      - updates
+    logging: *logging
+
 networks:
+  # The controller and the updater only.
+  updates:
   audiostack:
     ipam:
       config:

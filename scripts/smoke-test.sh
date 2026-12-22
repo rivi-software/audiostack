@@ -241,6 +241,21 @@ else
   echo; echo "SRT studio input: skipped (no --srt-sender)"
 fi
 
+echo; echo "Updates from the dashboard"
+status=$(api GET /updates)
+check "the dashboard reaches the updater" "$(json "$WORK/body" 'd["available"]')" True
+check "the updater sees every service" "$(json "$WORK/body" '",".join(sorted(s["service"] for s in d["services"]))')" "engine,icecast,proxy,server,updater"
+# A check pulls images but restarts nothing. It shows that a job container can
+# run Docker Compose on the installation. Whether the registry has the version
+# depends on where this runs, so only "it ran" counts here.
+status=$(api POST /updates/check '{}')
+check "a check for updates starts" "$status" 200
+check_done() { api GET /updates >/dev/null && [ "$(json "$WORK/body" 'd["job"]["state"]')" != running ]; }
+if wait_for "the check finishes" 180 check_done; then
+  check "the check ran Docker Compose" "$(json "$WORK/body" 'any("Pulling the images" in l or "Fetching the code" in l for l in d["job"]["log"])')" True
+  echo "        result: $(json "$WORK/body" 'd["job"]["state"] + ((": " + d["job"]["error"]) if d["job"]["error"] else (", %d service(s) to update" % len(d["job"]["result"]["changes"])))')"
+fi
+
 echo; echo "Cleanup"
 status=$(api DELETE "/stations/$SID")
 check "temporary station deleted" "$status" 200

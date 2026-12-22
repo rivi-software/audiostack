@@ -45,6 +45,10 @@
  *   DELETE /api/users/:id                       -> { ok: true }
  *   PUT    /api/users/:id/password { password } -> { ok: true }
  *
+ *   GET    /api/updates                         -> UpdateStatus (see updates.ts)
+ *   POST   /api/updates/check    UpdateRequest  -> UpdateStatus
+ *   POST   /api/updates/apply    UpdateRequest  -> UpdateStatus
+ *
  * Machine endpoint, authenticated with the station's metadata token instead of a login:
  *   POST   /api/public/stations/:slug/metadata  NowPlayingRequest, header "Authorization: Bearer <token>"
  */

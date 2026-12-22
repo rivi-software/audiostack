@@ -8,6 +8,7 @@ import { purgeEvents } from './events.ts';
 import { errorResponse, HttpError, MAX_JSON_BYTES, readBody } from './http.ts';
 import { monitor } from './monitor.ts';
 import { isPublicRoute, router, type Context } from './routes.ts';
+import { watchUpdates } from './updates.ts';
 
 // `audiostack-server healthcheck` is what the container health check runs.
 if (process.argv[2] === 'healthcheck') {
@@ -116,6 +117,7 @@ console.log(`audiostack-server ${VERSION}`);
 startAlerts();
 monitor.start();
 listeners.start();
+watchUpdates();
 prepareSetupCode();
 setInterval(() => {
   purgeExpiredSessions();

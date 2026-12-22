@@ -43,6 +43,12 @@ export const config = {
     token: required('ENGINE_TOKEN'),
   },
 
+  updater: {
+    url: (process.env.UPDATER_URL ?? 'http://updater:9200').replace(/\/+$/, ''),
+    /** Falls back to the engine's token, as docker-compose.yml does. */
+    token: process.env.UPDATER_TOKEN || required('ENGINE_TOKEN'),
+  },
+
   icecast: {
     /** Base URL of Icecast as seen from the controller. */
     url: (process.env.ICECAST_URL ?? 'http://icecast:8000').replace(/\/+$/, ''),
