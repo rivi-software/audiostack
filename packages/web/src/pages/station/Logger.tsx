@@ -51,6 +51,8 @@ export function LoggerTab() {
   const radiotools = draft.radiotools;
   const setRadioTools = (change: Partial<RadioToolsSettings>) => update((d) => ({ ...d, radiotools: { ...d.radiotools, ...change } }));
   const onDemand = runtime?.onDemand;
+  /** The connection works, but RadioTools asks for no recordings: only an engine that counts the shows says 0. */
+  const noShows = onDemand?.shows === 0;
   const savedConnection = station.radiotools.url !== '' && station.radiotools.stationId !== '' && station.radiotools.token !== '';
   const radioToolsBadge: { tone: Tone; text: string } = !station.radiotools.enabled
     ? { tone: 'neutral', text: 'Off' }
@@ -58,7 +60,9 @@ export function LoggerTab() {
       ? { tone: 'warning', text: 'Waiting for the logger' }
       : onDemand?.lastError
         ? { tone: 'warning', text: 'Failing' }
-        : { tone: 'good', text: 'Connected' };
+        : noShows
+          ? { tone: 'warning', text: 'No shows' }
+          : { tone: 'good', text: 'Connected' };
   const badge: { tone: Tone; text: string } | null = !status
     ? null
     : status.writeError || (status.lastError && status.pendingFiles > 0)
@@ -210,6 +214,11 @@ export function LoggerTab() {
               {onDemand.lastError}. It is tried again.
             </Alert>
           ) : null}
+          {noShows ? (
+            <Alert tone="warning" title="No show has automatic recordings on">
+              Nothing is added to RadioTools until a show asks for it. In RadioTools, go to Planning › On demand and tick the shows under Automatic recordings. It can take five minutes before a change there shows here.
+            </Alert>
+          ) : null}
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Address" hint="Where your station signs in to RadioTools." error={errors['radiotools.url']}>
               <TextInput type="url" value={radiotools.url} onChange={(url) => setRadioTools({ url: url.trim() })} placeholder="https://app.radiotools.example" spellCheck={false} />
@@ -239,6 +248,11 @@ export function LoggerTab() {
               <Stat label="Planning read" title="When RadioTools' planning was last read">
                 {onDemand.scheduleReadAt ? formatAgo(onDemand.scheduleReadAt) : 'Not yet'}
               </Stat>
+              {typeof onDemand.shows === 'number' ? (
+                <Stat label="Shows" title="Shows with automatic recordings on in RadioTools, when the planning was last read">
+                  {onDemand.shows === 0 ? 'None' : formatCount(onDemand.shows)}
+                </Stat>
+              ) : null}
               <Stat label="Waiting" title="Broadcasts that are over or on air and still have to get their recording">
                 {onDemand.waiting === 0 ? 'None' : plural(onDemand.waiting, 'broadcast')}
               </Stat>

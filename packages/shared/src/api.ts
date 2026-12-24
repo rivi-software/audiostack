@@ -217,4 +217,6 @@ export interface EventRecord {
 export interface TestResult {
   ok: boolean;
   error?: string;
+  /** The test passed, but something still has to be done before this has any effect. */
+  warning?: string;
 }

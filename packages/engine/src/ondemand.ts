@@ -143,6 +143,8 @@ interface Track {
   saved: Saved | null;
   /** From the last planning read that worked. */
   wanted: RadioToolsBroadcast[];
+  /** Shows that asked for their recordings in that read. Null before one worked. */
+  shows: number | null;
   readAt: number;
   readFailures: number;
   readRetryAt: number;
@@ -203,6 +205,7 @@ export class OnDemand {
       track = {
         saved: null,
         wanted: [],
+        shows: null,
         readAt: 0,
         readFailures: 0,
         readRetryAt: 0,
@@ -258,6 +261,7 @@ export class OnDemand {
     const now = this.now();
     return {
       scheduleReadAt: track.readAt ? new Date(track.readAt).toISOString() : null,
+      shows: track.shows,
       lastError: track.lastError,
       lastErrorAt: track.lastErrorAt,
       attached: track.attached,
@@ -280,6 +284,7 @@ export class OnDemand {
     if (!radioToolsActive(station)) {
       // Switched off: what is known about the planning is out of date when it comes back.
       track.wanted = [];
+      track.shows = null;
       track.readAt = 0;
       track.readError = null;
       track.retries.clear();
@@ -301,6 +306,7 @@ export class OnDemand {
         // Dates are the station's own, in a time zone this does not know: a day to spare on both sides.
         const planning = await client.planning(utcDate(now, -2), utcDate(now, 1));
         track.wanted = wantedBroadcasts(planning, now);
+        track.shows = planning.autoOnDemandProgramIds.length;
         track.readAt = now;
         track.readFailures = 0;
         track.readRetryAt = 0;

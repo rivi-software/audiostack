@@ -163,7 +163,7 @@ The connection is an addition to the logger, not a replacement: it works while t
 
 1. In RadioTools, open **Planning › On demand** and tick each show that should get its recordings under **Automatic recordings**. Then create a credential of the type **AudioStack** under **Settings › Credentials**. It has the scopes `schedule:read`, `schedule:write`, `content:read` and `content:write`, and not `publish:write`.
 2. In AudioStack, open the station, go to **Logger**, and under **RadioTools** fill in the address (for example `https://app.radiotools.example`), the station's id in RadioTools and the token.
-3. Save, and press **Test connection**. It reads the station's planning, and says what to check when that fails: the address, the token or the station id.
+3. Save, and press **Test connection**. It reads the station's planning, and says what to check when that fails: the address, the token or the station id. When the connection works but no show is ticked in RadioTools, it says that too, and so does the Logger tab: nothing is added until a show asks for it.
 4. Switch on **Add recordings to RadioTools** and save. Nothing restarts.
 
 What happens then:

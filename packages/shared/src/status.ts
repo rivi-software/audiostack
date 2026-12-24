@@ -81,6 +81,11 @@ export interface OnDemandNotice {
 export interface OnDemandStatus {
   /** When RadioTools' planning was last read. Null until it worked once since the engine started. */
   scheduleReadAt: string | null;
+  /**
+   * Shows that ask for their recordings in RadioTools, from the last planning read. At 0 no
+   * broadcast gets one. Null until the planning was read; missing from an engine that does not count them.
+   */
+  shows?: number | null;
   /** What does not work now: the planning read, a cut or an upload. Null when all is well. */
   lastError: string | null;
   lastErrorAt: string | null;
