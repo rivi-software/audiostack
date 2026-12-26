@@ -53,6 +53,8 @@ describe('logger file names and object keys', () => {
     expect(normalizePrefix('')).toBe('');
     expect(normalizePrefix('archive')).toBe('archive/');
     expect(normalizePrefix('/archive/2026/')).toBe('archive/2026/');
+    expect(normalizePrefix('//archive//2026//')).toBe('archive//2026/');
+    expect(normalizePrefix('///')).toBe('');
   });
 
   test('builds a key in local time with the UTC offset', () => {

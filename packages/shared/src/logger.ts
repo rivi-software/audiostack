@@ -35,9 +35,13 @@ function utcOffset(date: Date): string {
   return `${sign}${pad(Math.floor(abs / 60))}${pad(abs % 60)}`;
 }
 
-/** "archive" -> "archive/", "" stays "". */
+/** "archive" -> "archive/", "" stays "". Reads the slashes from both ends, so a long run of them costs one pass. */
 export function normalizePrefix(prefix: string): string {
-  const trimmed = prefix.replace(/^\/+|\/+$/g, '');
+  let start = 0;
+  let end = prefix.length;
+  while (start < end && prefix[start] === '/') start += 1;
+  while (end > start && prefix[end - 1] === '/') end -= 1;
+  const trimmed = prefix.slice(start, end);
   return trimmed === '' ? '' : `${trimmed}/`;
 }
 
