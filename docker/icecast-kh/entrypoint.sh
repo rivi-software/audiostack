@@ -85,7 +85,8 @@ else
   echo "entrypoint: no controller config yet, starting with a bootstrap config"
 fi
 
-icecast -c "$RUN_CONFIG" &
+# Icecast writes its whole log to stderr, which log collectors take for errors.
+icecast -c "$RUN_CONFIG" 2>&1 &
 pid=$!
 trap 'kill -TERM "$pid" 2>/dev/null' TERM INT
 

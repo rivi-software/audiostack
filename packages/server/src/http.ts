@@ -82,6 +82,8 @@ type Handler<C> = (ctx: C) => Response | Promise<Response>;
 
 interface Route<C> {
   method: string;
+  /** The path as it was added, with its parameters unfilled. */
+  path: string;
   pattern: RegExp;
   keys: string[];
   handler: Handler<C>;
@@ -99,11 +101,11 @@ export class Router<C extends RequestContext> {
         return '([^/]+)';
       })}$`,
     );
-    this.routes.push({ method, pattern, keys, handler });
+    this.routes.push({ method, path, pattern, keys, handler });
   }
 
   /** The handler for a request, or which methods the path allows. */
-  match(method: string, pathname: string): { handler: Handler<C>; params: Record<string, string> } | { allowed: string[] } | null {
+  match(method: string, pathname: string): { route: string; handler: Handler<C>; params: Record<string, string> } | { allowed: string[] } | null {
     const allowed: string[] = [];
     for (const route of this.routes) {
       const match = route.pattern.exec(pathname);
@@ -114,7 +116,7 @@ export class Router<C extends RequestContext> {
       }
       const params: Record<string, string> = {};
       route.keys.forEach((key, i) => (params[key] = decodeURIComponent(match[i + 1] ?? '')));
-      return { handler: route.handler, params };
+      return { route: route.path, handler: route.handler, params };
     }
     return allowed.length > 0 ? { allowed } : null;
   }

@@ -1,0 +1,80 @@
+# Datadog Agent for a server that runs AudioStack: the machine itself, the
+# containers and their logs, and what the dashboard's controller reports about
+# the stations. How to set it up: "Monitoring with Datadog" in the README.
+#
+# A project of its own, next to AudioStack's: the machine stays watched while
+# AudioStack is updated or down, and trouble with the Agent can never make an
+# update from the dashboard fail.
+name: datadog
+
+services:
+  agent:
+    image: registry.datadoghq.com/agent:${DD_AGENT_VERSION:-7}
+    container_name: datadog-agent
+    restart: unless-stopped
+    # Both are needed to see the processes and containers of the machine.
+    pid: host
+    cgroup: host
+    # On hosts where SELinux confines containers, the Docker socket and /proc
+    # are out of reach without this.
+    security_opt:
+      - label=disable
+    # Audio comes first when the machine runs out of memory.
+    mem_limit: ${DD_AGENT_MEMORY:-768m}
+    oom_score_adj: 500
+    environment:
+      DD_API_KEY: ${DD_API_KEY:?Set DD_API_KEY in deploy/datadog/.env}
+      DD_SITE: ${DD_SITE:?Set DD_SITE in deploy/datadog/.env, for example datadoghq.eu}
+      DD_ENV: ${DD_ENV:-production}
+      # Empty: the name Docker gives for the machine.
+      DD_HOSTNAME: ${DD_HOSTNAME:-}
+      # The Agent has the Docker socket. Without this, whoever controls the
+      # Datadog account could change what it runs here.
+      DD_REMOTE_CONFIGURATION_ENABLED: "false"
+      # Metrics and traces from the controller (OTEL_EXPORTER_OTLP_ENDPOINT).
+      # Only containers on AudioStack's network reach this port.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: 0.0.0.0:4318
+      # No instrumentation_scope tags: they say the same for every metric.
+      DD_OTLP_CONFIG_METRICS_INSTRUMENTATION_SCOPE_METADATA_AS_TAGS: "false"
+      DD_LOGS_ENABLED: "true"
+      DD_LOGS_CONFIG_CONTAINER_COLLECT_ALL: "true"
+      DD_CONTAINER_EXCLUDE_LOGS: name:datadog-agent
+      # Before a log line leaves the server: hide the code that creates the
+      # first account, and shorten addresses, so that listeners stay anonymous.
+      # Leave out the line Icecast writes every time the controller polls it.
+      DD_LOGS_CONFIG_PROCESSING_RULES: >-
+        [{"type":"exclude_at_match","name":"icecast_polls","pattern":"INFO admin/admin_handle_general_request processing file"},
+        {"type":"mask_sequences","name":"setup_code","pattern":"(Setup code for the first account: )\\S+","replace_placeholder":"$${1}[hidden]"},
+        {"type":"mask_sequences","name":"ipv4","pattern":"\\b(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})\\.\\d{1,3}\\b","replace_placeholder":"$${1}.x"},
+        {"type":"mask_sequences","name":"ipv6","pattern":"\\b([0-9a-fA-F]{1,4}:[0-9a-fA-F]{1,4}:)[0-9a-fA-F:]*:[0-9a-fA-F:]*","replace_placeholder":"$${1}:x"}]
+    labels:
+      # Ask for a stream page and the dashboard the way listeners and operators
+      # do: through DNS, the proxy and its certificate.
+      com.datadoghq.ad.checks: >-
+        {"http_check":{"init_config":{},"instances":[
+        {"name":"audiostack streams","url":"https://${STREAM_DOMAIN:?Set STREAM_DOMAIN in deploy/datadog/.env}/status.xsl","timeout":10,"min_collection_interval":30,"tls_verify":true,"check_certificate_expiration":true,"days_warning":14,"days_critical":7},
+        {"name":"audiostack dashboard","url":"${DASHBOARD_URL:-https://${STREAM_DOMAIN}:8443}/healthz","timeout":10,"min_collection_interval":30,"tls_verify":true,"check_certificate_expiration":true,"days_warning":14,"days_critical":7}
+        ]}}
+    volumes:
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
+      - /proc/:/host/proc/:ro
+      - /sys/fs/cgroup/:/host/sys/fs/cgroup:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      # Which log lines were sent already, so a restart neither repeats nor skips any.
+      - agent-run:/opt/datadog-agent/run
+    networks:
+      - audiostack
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  # Made by AudioStack's docker-compose.yml, which has to be started first.
+  audiostack:
+    external: true
+    name: audiostack_audiostack
+
+volumes:
+  agent-run:
