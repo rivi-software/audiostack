@@ -54,6 +54,8 @@ const radiotools = Bun.serve({
     calls.push(call);
     const failure = fail(call);
     if (failure) return failure;
+    // As RadioTools does, before it looks at the token: a write must name RadioTools' own origin.
+    if (req.method !== 'GET' && req.headers.get('origin') !== url.origin) return refuse(403, 'Station access denied.');
     if (req.headers.get('authorization') !== `Bearer ${TOKEN}`) return refuse(403, 'Forbidden');
     const planning = `/api/v1/management/stations/${STATION}/planning`;
     const media = `/api/media/stations/${STATION}/uploads`;
