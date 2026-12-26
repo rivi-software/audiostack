@@ -141,7 +141,7 @@ export function LoggerTab() {
       <Card>
         <CardHeader
           title="Storage"
-          description="Where the hour files go. Use a key that may only write to this bucket. Files stay on the server until they are uploaded."
+          description="Where the hour files go. Use a key for this bucket only. It has to write; with the RadioTools connection below, let it list and read as well. Files stay on the server until they are uploaded."
         />
         <div className="space-y-4 p-4">
           <div className="grid gap-4 sm:grid-cols-2">
@@ -198,7 +198,7 @@ export function LoggerTab() {
             label="Add recordings to RadioTools"
             checked={radiotools.enabled}
             onChange={(enabled) => setRadioTools({ enabled })}
-            description="An addition to the logger: it works while the logger records this station in MP3 and has its storage set up. Applied live. Hour files that a broadcast still needs stay on the server after their upload, until its recording is in RadioTools."
+            description="An addition to the logger: it works while the logger records this station in MP3 and has its storage set up. Applied live. Hour files that a broadcast still needs stay on the server after their upload, until its recording is in RadioTools. Files that are gone from the server are read from the storage above."
           />
           {errors['radiotools.enabled'] ? (
             <Alert tone="warning" title="The logger is not ready for this">

@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { newStationInput, StationSchema, type Station } from '@audiostack/shared';
+import { newStationInput, RadioToolsClient, StationSchema, type Station } from '@audiostack/shared';
 
 // With a RadioTools connection, an hour file that is stored stays on the
 // server for as long as a broadcast still needs it. Without, nothing changes.
@@ -12,6 +12,7 @@ process.env.ENGINE_TOKEN ??= 'test-token';
 
 const { config } = await import('../src/config.ts');
 const { LoggerUploader } = await import('../src/logger.ts');
+const { OnDemand } = await import('../src/ondemand.ts');
 config.loggerDir = join(root, 'logger');
 config.loggerBacklogBytes = 1024 * 1024;
 // Read the planning in every round.
@@ -180,16 +181,38 @@ describe('hour files kept for RadioTools', () => {
     expect(uploader.status(current)).toMatchObject({ pendingFiles: 2, droppedFiles: 0 });
   });
 
-  test('switching the connection off frees what was kept', async () => {
+  test('switching the connection off and on again loses nothing, leaving it off frees what was kept', async () => {
+    let now = Date.now();
+    uploader = new LoggerUploader(
+      () => [current],
+      () => undefined,
+      new OnDemand((s) => new RadioToolsClient(s.radiotools), () => now),
+    );
     const during = hour(started - 30 * MIN, started + 25 * MIN);
     await scanOnce();
     await scanOnce();
     expect(kept()).toEqual([during]);
 
+    // Off for a few minutes, as when someone fills in another token.
     current = station(false);
     await scanOnce();
-    expect(kept()).toEqual([]);
+    now += 5 * MIN;
+    await scanOnce();
+    expect(kept()).toEqual([during]);
     expect(uploader.onDemandStatus(current)).toBeUndefined();
+    current = station();
+    await scanOnce();
+    await scanOnce();
+    expect(kept()).toEqual([during]);
+    expect(uploader.onDemandStatus(current)).toMatchObject({ keptFiles: 1, waiting: 1 });
+
+    // Off for good.
+    current = station(false);
+    await scanOnce();
+    expect(kept()).toEqual([during]);
+    now += 61 * MIN;
+    await scanOnce();
+    expect(kept()).toEqual([]);
   });
 
   test('without a connection a stored file is deleted at once, as before', async () => {

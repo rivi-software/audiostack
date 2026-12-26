@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { newStationInput, ON_DEMAND, RadioToolsClient, StationSchema, type Station } from '@audiostack/shared';
+import { loggerObjectKey, newStationInput, ON_DEMAND, RadioToolsClient, StationSchema, type Station } from '@audiostack/shared';
 import { concat, FRAME_BYTES, frameNumbers, frames, hourFile } from './mp3-fixture.ts';
 
 // The engine reads its configuration from the environment when imported.
@@ -85,6 +85,40 @@ const radiotools = Bun.serve({
   },
 });
 
+// A stand-in for the logger's object storage. It lists one key per page, so every listing here takes its pages.
+const bucket = new Map<string, Uint8Array>();
+let bucketRequests: string[] = [];
+let bucketRefuses = false;
+const s3 = Bun.serve({
+  port: 0,
+  fetch(req) {
+    const url = new URL(req.url);
+    const xml = (body: string, status = 200) => new Response(`<?xml version="1.0" encoding="UTF-8"?>${body}`, { status, headers: { 'Content-Type': 'application/xml' } });
+    const prefix = url.searchParams.get('prefix');
+    bucketRequests.push(prefix === null ? `read ${url.pathname}` : `list ${prefix}`);
+    if (bucketRefuses) return xml('<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>', 403);
+    if (prefix !== null) {
+      const keys = [...bucket.keys()].filter((key) => key.startsWith(prefix)).sort();
+      const at = Number(url.searchParams.get('continuation-token') ?? 0);
+      const key = keys[at];
+      const more = at + 1 < keys.length;
+      const contents = key ? `<Contents><Key>${key}</Key><Size>${bucket.get(key)?.length}</Size><LastModified>2026-12-19T15:00:00.000Z</LastModified></Contents>` : '';
+      return xml(`<ListBucketResult><Name>logger</Name><IsTruncated>${more}</IsTruncated>${contents}${more ? `<NextContinuationToken>${at + 1}</NextContinuationToken>` : ''}</ListBucketResult>`);
+    }
+    const bytes = bucket.get(decodeURIComponent(url.pathname).replace(/^\/logger\//, ''));
+    if (!bytes) return xml('<Error><Code>NoSuchKey</Code><Message>The key does not exist</Message></Error>', 404);
+    const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.get('range') ?? '');
+    if (!range) return new Response(bytes as Uint8Array<ArrayBuffer>);
+    const [from, to] = [Number(range[1]), Math.min(Number(range[2]), bytes.length - 1)];
+    return new Response(bytes.slice(from, to + 1), { status: 206, headers: { 'Content-Range': `bytes ${from}-${to}/${bytes.length}` } });
+  },
+});
+
+/** Put an hour file in the bucket, where the logger puts it. */
+function store(startMs: number, bytes: Uint8Array): void {
+  bucket.set(loggerObjectKey('', 'noord', new Date(startMs), 'mp3'), bytes);
+}
+
 function station(change: (station: ReturnType<typeof newStationInput>) => void = () => undefined): Station {
   const now = new Date().toISOString();
   const input = newStationInput('Noord', 'noord', 9000);
@@ -92,7 +126,7 @@ function station(change: (station: ReturnType<typeof newStationInput>) => void =
     enabled: true,
     format: 'mp3',
     bitrate: 128,
-    storage: { endpoint: 'http://127.0.0.1:9', region: 'auto', bucket: 'logger', accessKeyId: 'key', secretAccessKey: 'secret', prefix: '', virtualHostedStyle: false },
+    storage: { endpoint: `http://127.0.0.1:${s3.port}`, region: 'auto', bucket: 'logger', accessKeyId: 'key', secretAccessKey: 'secret', prefix: '', virtualHostedStyle: false },
   };
   input.radiotools = { enabled: true, url: `http://127.0.0.1:${radiotools.port}`, stationId: STATION, token: TOKEN };
   change(input);
@@ -139,22 +173,23 @@ beforeEach(() => {
   uploaded = [];
   attached = [];
   fail = () => undefined;
+  bucket.clear();
+  bucketRequests = [];
+  bucketRefuses = false;
   now = END + 5 * 60_000;
   onDemand = newOnDemand();
 });
 
 afterAll(() => {
   radiotools.stop(true);
+  s3.stop(true);
   rmSync(root, { recursive: true, force: true });
 });
 
 describe('cutting a broadcast out of the hour files', () => {
   const reader = (bytes: Uint8Array) => async (start: number, end: number) => bytes.subarray(start, end);
-  const hours = (list: [number, Uint8Array][]) => list.map(([startMs, bytes]) => ({ name: `${sec(startMs)}.mp3`, path: '', startMs, size: bytes.length, bytes }));
-  const plan = (list: [number, Uint8Array][], start = START, end = END) => {
-    const files = hours(list);
-    return planCut(files, start, end, (file) => reader(files.find((f) => f.name === file.name)?.bytes ?? new Uint8Array(0)));
-  };
+  const hours = (list: [number, Uint8Array][]) => list.map(([startMs, bytes]) => ({ name: `${sec(startMs)}.mp3`, startMs, size: bytes.length, read: reader(bytes) }));
+  const plan = (list: [number, Uint8Array][], start = START, end = END) => planCut(hours(list), start, end);
 
   test('takes the frames from the start to the end, over the hour boundary, by the moment in the file name', async () => {
     const a = hourFile(2 * MINUTE, 1000);
@@ -163,7 +198,7 @@ describe('cutting a broadcast out of the hour files', () => {
       [START + 60_000, b],
       [START - 60_000, a],
     ]);
-    const cut = await planCut(files, START, END, (file) => reader(file.name === files[0]?.name ? b : a));
+    const cut = await planCut(files, START, END);
     expect(cut.durationSec).toBeCloseTo(120, 6);
     expect(cut.missingSec).toBeCloseTo(0, 6);
     expect(cut.bytes).toBe((1 + 2 * MINUTE) * FRAME_BYTES);
@@ -236,7 +271,8 @@ describe('cutting a broadcast out of the hour files', () => {
     const found = await hourFiles(dir, `${sec(START + 180_000)}.mp3`);
     // Not the AAC file, and not the file in recording/ that nothing writes to.
     expect(found.map((f) => f.name).sort()).toEqual([`${sec(START - 60_000)}.mp3`, `${sec(START + 60_000)}.mp3`, `${sec(START + 180_000)}.mp3`]);
-    expect(found.find((f) => f.startMs === START - 60_000)?.path).toBe(join(dir, 'kept', `${sec(START - 60_000)}.mp3`));
+    const kept = found.find((f) => f.startMs === START - 60_000);
+    expect(await kept?.read(100, 5000)).toEqual(hourFile(2 * MINUTE, 1000).slice(100, 5000));
   });
 });
 
@@ -518,6 +554,95 @@ describe('adding recordings to RadioTools', () => {
       expect(onDemand.needs(off, START, END)).toBe(false);
     }
     expect(calls).toEqual([]);
+  });
+});
+
+describe('hour files that are only in the object storage', () => {
+  /** Past the wait for files that are still on their way. */
+  const late = END + ON_DEMAND.graceMs + 60_000;
+
+  test('are read from there when they are gone from the server', async () => {
+    // The hours before and after it, and another station whose name starts the same: none of these is read.
+    store(START - 3660_000, hourFile(10, 90_000));
+    store(START - 60_000, hourFile(2 * MINUTE, 1000));
+    store(START + 60_000, hourFile(2 * MINUTE, 20_000));
+    store(START + 180_000, hourFile(10, 90_000));
+    bucket.set('noord-2/2026/12/19/noord-2_2026-12-19_14-00-30+0000.mp3', hourFile(10, 90_000));
+    bucket.set('noord/2026/12/19/notes.txt', new Uint8Array(3));
+    now = late;
+    await onDemand.run(station(), dir, '');
+
+    expect(attached).toHaveLength(1);
+    expect(types()).toEqual(['ondemand_attached']);
+    const numbers = frameNumbers(concat(...uploaded).subarray(FRAME_BYTES));
+    expect(numbers).toHaveLength(2 * MINUTE);
+    expect([numbers[0], numbers[MINUTE - 1], numbers[MINUTE], numbers.at(-1)]).toEqual([1000 + MINUTE, 1000 + 2 * MINUTE - 1, 20_000, 20_000 + MINUTE - 1]);
+    const read = new Set(bucketRequests.filter((r) => r.startsWith('read')));
+    expect(read.size).toBe(2);
+  });
+
+  test('fill in for the ones that are missing, next to those still on the server', async () => {
+    // The first 90 seconds are in a file that is gone from the server.
+    writeFileSync(join(dir, `${sec(START + 90_000)}.mp3`), hourFile(2 * MINUTE, 20_000));
+    store(START - 60_000, hourFile(MINUTE + 3750, 1000));
+    // Stored as well: the copy on the server is the one that is read.
+    store(START + 90_000, hourFile(2 * MINUTE, 70_000));
+    now = late;
+    await onDemand.run(station(), dir, '');
+    const numbers = frameNumbers(concat(...uploaded).subarray(FRAME_BYTES));
+    expect([numbers.length, numbers[0], numbers[3749], numbers[3750], numbers.at(-1)]).toEqual([2 * MINUTE, 1000 + MINUTE, 1000 + MINUTE + 3749, 20_000, 20_000 + 1249]);
+  });
+
+  test('are found over midnight', async () => {
+    const midnight = Date.parse('2026-12-20T00:00:00Z');
+    broadcasts = [broadcast({ startsAt: new Date(midnight - 60_000).toISOString(), endsAt: new Date(midnight + 60_000).toISOString() })];
+    store(midnight - 60_000, hourFile(MINUTE, 1000));
+    store(midnight, hourFile(2 * MINUTE, 20_000));
+    now = midnight + 60_000 + ON_DEMAND.graceMs + 60_000;
+    await onDemand.run(station(), dir, '');
+    expect(attached).toHaveLength(1);
+  });
+
+  test('are not asked for while the files on the server are enough, or may still come', async () => {
+    now = END + 2 * 60_000;
+    await onDemand.run(station(), dir, '');
+    expect(types()).toEqual([]);
+    writeHours();
+    now = late;
+    await onDemand.run(station(), dir, '');
+    expect(attached).toHaveLength(1);
+    expect(bucketRequests).toEqual([]);
+  });
+
+  test('a storage that cannot be read is a failure that is tried again, not a recording that is missing', async () => {
+    store(START - 60_000, hourFile(2 * MINUTE, 1000));
+    store(START + 60_000, hourFile(2 * MINUTE, 20_000));
+    bucketRefuses = true;
+    now = late;
+    await onDemand.run(station(), dir, '');
+    expect(types()).toEqual(['ondemand_failed']);
+    expect(messages()[0]).toBe(
+      'RadioTools: "Ochtendshow" (2026-12-19 15:00) could not be added: 2 minutes of its 2 minutes are not on the server any more, and the object storage of the logger could not be read: AccessDenied: Access Denied. Check that the key may list and read the bucket. It is tried again.',
+    );
+    expect(uploads()).toBe(0);
+
+    // The key may read now.
+    bucketRefuses = false;
+    now += 3 * 60_000;
+    await onDemand.run(station(), dir, '');
+    expect(attached).toHaveLength(1);
+    expect(types()).toEqual(['ondemand_failed', 'ondemand_attached', 'ondemand_recovered']);
+  });
+
+  test('are not read for a broadcast that is too long for RadioTools', async () => {
+    const start = END - 24 * 3600_000;
+    broadcasts = [broadcast({ startsAt: new Date(start).toISOString() })];
+    store(start, hourFile(MINUTE));
+    now = late;
+    await onDemand.run(station(), dir, '');
+    expect(types()).toEqual(['ondemand_skipped']);
+    expect(messages()[0]).toBe('"Ochtendshow" (2026-12-19 15:00) was not added to RadioTools: it lasts 1440 minutes, and RadioTools takes recordings of at most 6 hours');
+    expect(bucketRequests).toEqual([]);
   });
 });
 
