@@ -20,7 +20,7 @@ const { testRadioTools } = await import('../src/radiotools.ts');
 const { listEvents, onEvent } = await import('../src/events.ts');
 const { monitor } = await import('../src/monitor.ts');
 
-let answer: () => Response = () => Response.json({ broadcasts: [], autoOnDemandProgramIds: [] });
+let answer: () => Response = () => Response.json({ broadcasts: [], autoOnDemandProgramIds: ['11111111-1111-4111-8111-111111111111'] });
 const requests: { path: string; auth: string | null }[] = [];
 const radiotools = Bun.serve({
   port: 0,
@@ -86,6 +86,20 @@ test('the connection test reads the planning, and says what to check when it fai
   expect(await testRadioTools({ ...connection(), token: '' })).toEqual({ ok: false, error: 'Fill in the address, the station id and the token first' });
   expect((await testRadioTools({ ...connection(), stationId: 'noord' })).ok).toBe(false);
   expect(requests).toEqual([]);
+});
+
+test('the connection test warns when it works but no show asks for recordings', async () => {
+  for (const planning of [
+    { broadcasts: [], autoOnDemandProgramIds: [] },
+    // A RadioTools from before the list.
+    { broadcasts: [] },
+  ]) {
+    answer = () => Response.json(planning);
+    const result = await testRadioTools(connection());
+    expect(result.ok).toBe(true);
+    expect(result.error).toBeUndefined();
+    expect(result.warning).toContain('no show has automatic recordings on');
+  }
 });
 
 test('what the engine reports about the connection becomes events, each once', () => {

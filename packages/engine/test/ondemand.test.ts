@@ -278,6 +278,27 @@ describe('adding recordings to RadioTools', () => {
     expect(uploads()).toBe(1);
   });
 
+  test('counts the shows that ask for recordings, so that none of them can be told', async () => {
+    const count = () => onDemand.status(station(), { files: 0, bytes: 0 })?.shows;
+    fail = () => refuse(503, 'Not now');
+    await onDemand.run(station(), dir, '');
+    // Not known is not none.
+    expect(count()).toBeNull();
+    fail = () => undefined;
+    shows = [];
+    now += 10 * 60_000;
+    await onDemand.run(station(), dir, '');
+    expect(count()).toBe(0);
+    shows = [SHOW];
+    broadcasts = [];
+    now += 10 * 60_000;
+    await onDemand.run(station(), dir, '');
+    expect(count()).toBe(1);
+    // Switched off and on again: what was known is out of date.
+    await onDemand.run(station((s) => (s.radiotools.enabled = false)), dir, '');
+    expect(count()).toBeNull();
+  });
+
   test('only broadcasts of the shows RadioTools lists', async () => {
     writeHours();
     broadcasts = [broadcast({ programId: '22222222-2222-4222-8222-222222222222' })];

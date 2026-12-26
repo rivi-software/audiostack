@@ -29,7 +29,12 @@ export function TestButton({ path, label, disabled, disabledHint, okText }: { pa
         {disabled ? (
           <span className="text-ink-3">{disabledHint}</span>
         ) : result ? (
-          result.ok ? (
+          result.ok && result.warning ? (
+            <span className="inline-flex items-start gap-1 text-warning-ink">
+              <IconWarning aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+              <span className="break-words">{result.warning}</span>
+            </span>
+          ) : result.ok ? (
             <StatusBadge tone="good">{okText}</StatusBadge>
           ) : (
             <span className="inline-flex items-start gap-1 text-critical-ink">

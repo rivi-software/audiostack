@@ -219,6 +219,7 @@ function runtimeOf(station: Station): StationRuntime {
   if (radioToolsActive(station)) {
     base.onDemand = {
       scheduleReadAt: new Date(now - 140_000).toISOString(),
+      shows: 3,
       lastError: null,
       lastErrorAt: null,
       attached: 4,
