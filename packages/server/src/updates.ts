@@ -3,18 +3,21 @@ import { config } from './config.ts';
 import { kvGet, kvSet } from './db.ts';
 import { recordEvent } from './events.ts';
 import { HttpError } from './http.ts';
+import { traceCall } from './telemetry.ts';
 
 /** Client for the updater service, and the events that updates leave behind. */
 
 async function call(method: string, path: string, body?: unknown): Promise<UpdateStatus> {
   let res: Response;
   try {
-    res = await fetch(`${config.updater.url}${path}`, {
-      method,
-      headers: { Authorization: `Bearer ${config.updater.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(20_000),
-    });
+    res = await traceCall('updater', method, path, () =>
+      fetch(`${config.updater.url}${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${config.updater.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(20_000),
+      }),
+    );
   } catch {
     throw new HttpError(503, 'The updater service is not running');
   }

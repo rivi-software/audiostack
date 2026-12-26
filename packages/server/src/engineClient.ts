@@ -1,5 +1,6 @@
 import type { ApplyResult, EngineState, EngineStatus, HlsSessionsReport } from '@audiostack/shared';
 import { config } from './config.ts';
+import { traceCall } from './telemetry.ts';
 
 export class EngineError extends Error {
   constructor(
@@ -14,12 +15,14 @@ export class EngineError extends Error {
 async function call(method: string, path: string, body?: unknown, timeoutMs = 10_000): Promise<Response> {
   let res: Response;
   try {
-    res = await fetch(`${config.engine.url}${path}`, {
-      method,
-      headers: { Authorization: `Bearer ${config.engine.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    res = await traceCall('engine', method, path, () =>
+      fetch(`${config.engine.url}${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${config.engine.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      }),
+    );
   } catch (err) {
     throw new EngineError(`The engine cannot be reached (${err instanceof Error ? err.message : String(err)})`, 0);
   }

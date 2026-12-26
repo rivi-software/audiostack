@@ -8,6 +8,8 @@ import { purgeEvents } from './events.ts';
 import { errorResponse, HttpError, MAX_JSON_BYTES, readBody } from './http.ts';
 import { monitor } from './monitor.ts';
 import { isPublicRoute, router, type Context } from './routes.ts';
+import { listStations } from './stations.ts';
+import { startTelemetry, stopTelemetry, traceError, traceRequest } from './telemetry.ts';
 import { watchUpdates } from './updates.ts';
 
 // `audiostack-server healthcheck` is what the container health check runs.
@@ -66,6 +68,37 @@ function bodyLimit(method: string, pathname: string): number {
   return method === 'POST' && /^\/api\/stations\/[^/]+\/fallback$/.test(pathname) ? (config.maxUploadMb + 8) * 1024 * 1024 : MAX_JSON_BYTES;
 }
 
+type Match = Extract<ReturnType<typeof router.match>, { route: string }>;
+
+/** Checks who asks and whether they may, then runs the route's handler. */
+async function answer(ctx: Context, match: Match): Promise<Response> {
+  const { req, url } = ctx;
+  const isPublic = isPublicRoute(url.pathname);
+  if (req.method !== 'GET' && !url.pathname.startsWith('/api/public/') && !sameOrigin(req, url)) {
+    return errorResponse(403, 'Cross-site request refused');
+  }
+  ctx.user = currentUser(req);
+  if (!isPublic && !ctx.user) return errorResponse(401, 'Not logged in');
+  if (!isPublic && req.method !== 'GET' && req.method !== 'HEAD') {
+    // Read the whole body first, then check the session again: a request
+    // whose body arrives slowly must not act for an account that was
+    // removed or signed out in the meantime.
+    const body = await readBody(req, bodyLimit(req.method, url.pathname));
+    ctx.req = new Request(req.url, { method: req.method, headers: req.headers, body });
+    ctx.user = currentUser(ctx.req);
+    if (!ctx.user) return errorResponse(401, 'Not logged in');
+  }
+  ctx.params = match.params;
+  return await match.handler(ctx);
+}
+
+function failure(req: Request, url: URL, err: unknown): Response {
+  if (err instanceof HttpError) return errorResponse(err.status, err.message, err.fields);
+  console.error(`${req.method} ${url.pathname} failed:`, err);
+  traceError(err);
+  return errorResponse(500, 'Internal error');
+}
+
 async function handle(req: Request, socketIp: string): Promise<Response> {
   const url = new URL(req.url);
   if (url.pathname === '/healthz') return new Response('ok');
@@ -89,31 +122,19 @@ async function handle(req: Request, socketIp: string): Promise<Response> {
     const match = router.match(req.method, url.pathname);
     if (!match) return errorResponse(404, 'Not found');
     if ('allowed' in match) return errorResponse(405, 'Method not allowed');
-    const isPublic = isPublicRoute(url.pathname);
-    if (req.method !== 'GET' && !url.pathname.startsWith('/api/public/') && !sameOrigin(req, url)) {
-      return errorResponse(403, 'Cross-site request refused');
-    }
-    ctx.user = currentUser(req);
-    if (!isPublic && !ctx.user) return errorResponse(401, 'Not logged in');
-    if (!isPublic && req.method !== 'GET' && req.method !== 'HEAD') {
-      // Read the whole body first, then check the session again: a request
-      // whose body arrives slowly must not act for an account that was
-      // removed or signed out in the meantime.
-      const body = await readBody(req, bodyLimit(req.method, url.pathname));
-      ctx.req = new Request(req.url, { method: req.method, headers: req.headers, body });
-      ctx.user = currentUser(ctx.req);
-      if (!ctx.user) return errorResponse(401, 'Not logged in');
-    }
-    ctx.params = match.params;
-    return await match.handler(ctx);
+    return await traceRequest(req.method, match.route, () => answer(ctx, match).catch((err) => failure(req, url, err)));
   } catch (err) {
-    if (err instanceof HttpError) return errorResponse(err.status, err.message, err.fields);
-    console.error(`${req.method} ${url.pathname} failed:`, err);
-    return errorResponse(500, 'Internal error');
+    return failure(req, url, err);
   }
 }
 
 console.log(`audiostack-server ${VERSION}`);
+startTelemetry({
+  engineStatus: () => monitor.engineStatus,
+  snapshot: () => monitor.snapshot(),
+  stations: listStations,
+  icecastCountsKnown: () => listeners.icecastReachable,
+});
 startAlerts();
 monitor.start();
 listeners.start();
@@ -140,5 +161,6 @@ void applyAll().then((result) => {
   console.log(result ? `server: configuration applied (revision ${result.revision})` : 'server: engine not reachable yet, will apply when it is');
 });
 
-process.on('SIGTERM', () => process.exit(0));
-process.on('SIGINT', () => process.exit(0));
+for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+  process.on(signal, () => void stopTelemetry().finally(() => process.exit(0)));
+}

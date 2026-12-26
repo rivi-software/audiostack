@@ -88,6 +88,12 @@ jobs:
       - name: Log in to the Depot registry
         if: env.PUBLISH
         run: echo "$DEPOT_TOKEN" | docker login "$REGISTRY" -u x-token --password-stdin
+      - name: Check the Datadog Agent's compose file
+        run: |
+          cp deploy/datadog/.env.example deploy/datadog/.env
+          sed -i 's/^DD_API_KEY=$/DD_API_KEY=none/; s/^DD_SITE=$/DD_SITE=datadoghq.eu/' deploy/datadog/.env
+          docker compose -f deploy/datadog/docker-compose.yml config --quiet
+          rm deploy/datadog/.env
       - name: Build the images
         # Depot CI hands trusted jobs a DEPOT_TOKEN. Pull requests from forks
         # get none, so they build with the Docker on the runner instead.

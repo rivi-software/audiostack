@@ -9,6 +9,7 @@ A streaming stack for radio stations. Studios send audio over SRT; the server ke
 - An optional audio logger per station: one file per hour, uploaded to S3-compatible object storage.
 - An optional connection to RadioTools per station: the recording of every aired broadcast is cut from the logger's files and added to RadioTools as its on-demand recording.
 - HTTPS everywhere, with certificates that renew by themselves.
+- Optional [monitoring with Datadog](#monitoring-with-datadog): the server, the containers and what every station has on air.
 - A program for the studio computer, [AudioStack Link](client/README.md), that sends a sound card to the server, keeps a safety recording, and shows how well the line holds up. It comes as one installer for Windows and as a menu bar app for macOS.
 
 It plays no music of its own. The only file it plays is the emergency file.
@@ -235,6 +236,51 @@ sudo docker compose up -d server
 1. In the dashboard, give each station's inputs a new SRT passphrase, and send it to the studios.
 2. Put new values in `.env` for `ICECAST_SOURCE_PASSWORD`, `ICECAST_ADMIN_PASSWORD` and `ICECAST_RELAY_PASSWORD` (`LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 40` makes one), then run `sudo docker compose up -d`. Icecast and the dashboard restart with the new passwords, so the streams stop for a few seconds.
 
+### Monitoring with Datadog
+
+Optional. [deploy/datadog](deploy/datadog) runs a Datadog Agent next to AudioStack, and the controller sends it metrics and traces. AudioStack has to be running first, because the Agent joins its network.
+
+```bash
+cd /opt/audiostack/deploy/datadog
+sudo cp .env.example .env && sudo chmod 600 .env   # fill in DD_API_KEY, DD_SITE and STREAM_DOMAIN
+sudo docker compose up -d
+```
+
+Then add `OTEL_EXPORTER_OTLP_ENDPOINT=http://datadog-agent:4318` to AudioStack's own `.env`, and run `sudo docker compose up -d` in `/opt/audiostack`. That restarts the dashboard; audio keeps running.
+
+What arrives in Datadog:
+
+| What | Where it comes from |
+| --- | --- |
+| CPU, memory, disk and network of the server, and of every container | The Agent |
+| The log of every container, as `service:audiostack-proxy`, `-icecast`, `-engine`, `-server` and `-updater` | The Agent |
+| Whether a stream page and the dashboard answer from outside, how fast, and how many days their certificates are still valid (`network.http.*`, `http.ssl.days_left`) | The Agent, every 30 seconds |
+| `audiostack.*` metrics, see below | The controller, every 15 seconds |
+| A trace of every dashboard and API request, with its calls to the engine and the updater | The controller |
+
+| Metric | Tags | Meaning |
+| --- | --- | --- |
+| `audiostack.engine.up`, `audiostack.icecast.up` | | 1 when the controller reaches it |
+| `audiostack.station.running` | `station` | 1 when the station's process runs |
+| `audiostack.station.on_air` | `station`, `source` | 1 for the kind of source on air: `studio`, `emergency` or `none` (dead air); 0 for the others |
+| `audiostack.station.program.peak` | `station` | Peak level of what goes out, in dBFS |
+| `audiostack.station.listeners` | `station`, `stream`, `protocol`, `codec` | Current listeners |
+| `audiostack.input.connected`, `.silent`, `.buffer`, `.srt.rtt`, `.srt.dropped_packets` | `station`, `input` | Each studio line. The last three only while a studio is connected |
+| `audiostack.output.connected` | `station`, `mount` | 1 when the Icecast mount has its connection |
+| `audiostack.hls.update_age` | `station` | Seconds since an HLS playlist was written |
+| `audiostack.logger.recording`, `.pending_files`, `.pending_bytes` | `station` | The audio logger, when it is set up |
+| `audiostack.events` | `type`, `level`, `station` | Count of what appears under Events: `failover`, `dead_air`, `station_crashed`, `update_failed` and so on |
+
+What is not known is not sent: while the engine is down there is no `audiostack.station.*` but the Icecast listeners, and `audiostack.engine.up` is 0. Good alerts to begin with: `audiostack.station.on_air{source:none}` above 0, `audiostack.engine.up` below 1, and no data from the server at all.
+
+Good to know:
+
+- Listeners stay anonymous: no metric or trace holds an address, and the Agent shortens every address in the logs before they leave the server (`203.0.113.x`). It also hides the first-run setup code.
+- The Agent has the Docker socket, like the updater, so it has full control over the server. That is why its remote configuration is off.
+- The Agent is a Docker Compose project of its own. Updating AudioStack does not touch it, and trouble with the Agent cannot make an update fail. Update the Agent with `sudo docker compose pull && sudo docker compose up -d` in `deploy/datadog`.
+- `audiostack.*` are custom metrics, which Datadog bills by the number of tag combinations: about 20 per station with one input and five streams.
+- The controller speaks plain OpenTelemetry (OTLP over HTTP), so `OTEL_EXPORTER_OTLP_ENDPOINT` can also point at another collector.
+
 **Check an installation from the outside** with [scripts/smoke-test.sh](scripts/smoke-test.sh). It needs a fresh installation, because it creates a temporary account.
 
 ## Developing
@@ -245,7 +291,7 @@ The repository is a Bun workspace.
 | --- | --- |
 | `packages/shared` | Configuration schema, codec catalog, the Liquidsoap and Icecast config generators, API types |
 | `packages/engine` | The engine agent, and `liq/lib.liq`, the Liquidsoap library every station script includes |
-| `packages/server` | The controller |
+| `packages/server` | The controller, including its metrics and traces (`src/telemetry.ts`) |
 | `packages/web` | The dashboard (React, Vite, Tailwind) |
 | `packages/updater` | The updater: checks for and installs new versions with Docker Compose |
 | `client` | AudioStack Link (Go), its Windows installer and its macOS app |
