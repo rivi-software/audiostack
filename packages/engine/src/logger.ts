@@ -12,6 +12,7 @@ import {
   type Station,
 } from '@audiostack/shared';
 import { S3Client } from 'bun';
+import { storageError } from './bucket.ts';
 import { config } from './config.ts';
 import { KEPT_DIR, OnDemand } from './ondemand.ts';
 
@@ -52,14 +53,6 @@ interface Finished {
   stored: boolean;
 }
 
-function message(err: unknown): string {
-  if (err instanceof Error) {
-    const code = (err as Error & { code?: string }).code;
-    return code && !err.message.includes(code) ? `${code}: ${err.message}` : err.message;
-  }
-  return String(err);
-}
-
 /**
  * Uploads the hourly files of the audio logger to each station's object
  * storage, oldest first, and deletes them once they are stored.
@@ -70,7 +63,8 @@ function message(err: unknown): string {
  *
  * A station with a RadioTools connection keeps a stored file (in kept/) for
  * as long as a broadcast that still has to get its recording needs it, within
- * the same limit. Without the connection a stored file is deleted at once.
+ * the same limit. Without the connection a stored file is deleted at once;
+ * after it is switched off, within an hour.
  */
 export class LoggerUploader {
   private readonly tracks = new Map<string, Track>();
@@ -179,7 +173,7 @@ export class LoggerUploader {
       } catch (err) {
         track.failures += 1;
         track.retryAt = Date.now() + Math.min(track.failures * RETRY_STEP_MS, RETRY_MAX_MS);
-        track.lastError = `Upload of ${file.name} failed: ${message(err)}`.slice(0, 500);
+        track.lastError = `Upload of ${file.name} failed: ${storageError(err)}`.slice(0, 500);
         track.lastErrorAt = new Date().toISOString();
         console.warn(`logger: ${station.slug}: ${track.lastError}`);
         return;
@@ -230,7 +224,7 @@ export class LoggerUploader {
     return files.sort(oldestFirst);
   }
 
-  /** Delete the stored files that no broadcast needs any more. All of them, once the RadioTools connection is off. */
+  /** Delete the stored files that no broadcast needs any more. All of them, once the RadioTools connection is off for a while. */
   private async release(station: Station, kept: Finished[]): Promise<Finished[]> {
     const needed: Finished[] = [];
     for (const file of kept) {

@@ -18,6 +18,7 @@ import {
   type RadioToolsBroadcast,
   type Station,
 } from '@audiostack/shared';
+import { storageError, storedHourFiles } from './bucket.ts';
 import { config } from './config.ts';
 import { infoFrame, scanMp3, type RangeReader } from './mp3.ts';
 
@@ -27,7 +28,8 @@ import { infoFrame, scanMp3, type RangeReader } from './mp3.ts';
  * to the broadcast as its on-demand recording, unpublished.
  *
  * Nothing is written for a cut: it is a list of byte ranges of the hour
- * files, read when a part is uploaded.
+ * files, read when a part is uploaded. Hour files that are gone from the
+ * server are read from the logger's object storage.
  */
 
 /** Hour files that are stored already, but that a broadcast still needs. */
@@ -43,6 +45,8 @@ const READ_RETRY_MAX_MS = 15 * 60_000;
 /** A file and a broadcast that are this close do not count as touching. */
 const EDGE_MS = 5000;
 const NOTICES_KEPT = 30;
+/** Hour files stay this long after the connection is switched off: it may only be off while someone fills in another token. */
+const OFF_KEEP_MS = 3600_000;
 /** What is remembered about a broadcast goes this long after its end: past it, the broadcast is not looked at any more. */
 const FORGET_MS = ON_DEMAND.giveUpMs + ON_DEMAND.afterGiveUpMs + 3600_000;
 /** The planning read, among the things that can fail and work again. */
@@ -51,10 +55,10 @@ const PLANNING = 'planning';
 /** An hour file of the logger, wherever it is on its way. */
 export interface HourFile {
   name: string;
-  path: string;
   /** The moment the file was opened: its name. */
   startMs: number;
   size: number;
+  read: RangeReader;
 }
 
 export type Segment = { bytes: Uint8Array } | { name: string; offset: number; length: number };
@@ -77,7 +81,7 @@ function segmentLength(segment: Segment): number {
  * the audio from the second in its name on, one frame after another, so a
  * frame's moment follows from its place in the file.
  */
-export async function planCut(files: HourFile[], startMs: number, endMs: number, open: (file: HourFile) => RangeReader): Promise<CutPlan> {
+export async function planCut(files: HourFile[], startMs: number, endMs: number): Promise<CutPlan> {
   const sorted = [...files].sort((a, b) => a.startMs - b.startMs);
   const segments: Segment[] = [];
   let frames = 0;
@@ -90,7 +94,7 @@ export async function planCut(files: HourFile[], startMs: number, endMs: number,
     // A file ends before the next one starts.
     const next = sorted[i + 1];
     if (next && next.startMs <= startMs) continue;
-    const scan = await scanMp3(open(file), file.size, (Math.max(startMs, coveredUntil) - file.startMs) / 1000, (endMs - file.startMs) / 1000);
+    const scan = await scanMp3(file.read, file.size, (Math.max(startMs, coveredUntil) - file.startMs) / 1000, (endMs - file.startMs) / 1000);
     for (const run of scan.runs) segments.push({ name: file.name, offset: run.offset, length: run.length });
     frames += scan.selected;
     durationSec += scan.selected * scan.frameSec;
@@ -141,6 +145,8 @@ interface Retry {
 
 interface Track {
   saved: Saved | null;
+  /** When the connection was last seen switched on. 0 while it never was. */
+  activeAt: number;
   /** From the last planning read that worked. */
   wanted: RadioToolsBroadcast[];
   /** Shows that asked for their recordings in that read. Null before one worked. */
@@ -186,10 +192,6 @@ function refused(err: unknown): err is RadioToolsError {
   return err instanceof RadioToolsError && (err.status === 400 || err.status === 413 || err.status === 422);
 }
 
-function fileReader(path: string): RangeReader {
-  return async (start, end) => new Uint8Array(await Bun.file(path).slice(start, end).arrayBuffer());
-}
-
 export class OnDemand {
   private readonly tracks = new Map<string, Track>();
   private lastNoticeId = 0;
@@ -204,6 +206,7 @@ export class OnDemand {
     if (!track) {
       track = {
         saved: null,
+        activeAt: 0,
         wanted: [],
         shows: null,
         readAt: 0,
@@ -246,10 +249,11 @@ export class OnDemand {
    * broadcast that has not got its recording yet overlaps it. While the
    * planning is not known, or for audio from after it was last read, every
    * file may be needed, as long as a broadcast in it could still be added.
+   * The same goes for a while after the connection is switched off.
    */
   needs(station: Station, fileStartMs: number, fileEndMs: number): boolean {
-    if (!radioToolsActive(station)) return false;
     const track = this.track(station.id);
+    if (!radioToolsActive(station) && (track.activeAt === 0 || track.activeAt + OFF_KEEP_MS < this.now())) return false;
     if (fileEndMs + ON_DEMAND.giveUpMs + RADIOTOOLS_MAX_DURATION_SEC * 1000 < this.now()) return false;
     if (track.readAt === 0 || fileEndMs > track.readAt) return true;
     return this.open(track).some((b) => Date.parse(b.startsAt) < fileEndMs - EDGE_MS && Date.parse(b.endsAt) > fileStartMs + EDGE_MS);
@@ -293,6 +297,7 @@ export class OnDemand {
       return;
     }
     const now = this.now();
+    track.activeAt = now;
     track.saved ??= await this.load(dir);
     const saved = track.saved;
     const client = this.clientFor(station);
@@ -399,14 +404,33 @@ export class OnDemand {
 
     let audio = saved.uploaded[broadcast.id];
     if (!audio) {
-      const plan = await planCut(await hourFiles(dir, liveFile), startMs, endMs, (file) => fileReader(file.path));
+      const lengthSec = (endMs - startMs) / 1000;
+      // Too long, also without the most that may be missing: known before a day of audio is read.
+      if (lengthSec - ON_DEMAND.toleranceSec > RADIOTOOLS_MAX_DURATION_SEC) {
+        this.settle(track, broadcast, 'warning', `${label(broadcast)} was not added to RadioTools: it lasts ${minutes(lengthSec)}, and RadioTools takes recordings of at most ${RADIOTOOLS_MAX_DURATION_SEC / 3600} hours`);
+        return 'skipped';
+      }
+      let files = await hourFiles(dir, liveFile);
+      let plan = await planCut(files, startMs, endMs);
       if (plan.missingSec > ON_DEMAND.toleranceSec) {
         // The file of the last hour may still be on its way.
         if (now < endMs + ON_DEMAND.graceMs) {
           retry.retryAt = now + 30_000;
           return 'wait';
         }
-        this.settle(track, broadcast, 'warning', `${label(broadcast)} was not added to RadioTools: ${minutes(plan.missingSec)} of its ${minutes((endMs - startMs) / 1000)} are missing from the logger's recordings`);
+        // Gone from the server, for example because the show asked for its recordings only after they were stored.
+        try {
+          const local = new Set(files.map((f) => f.name));
+          files = [...files, ...(await storedHourFiles(station, startMs, endMs)).filter((f) => !local.has(f.name))];
+          plan = await planCut(files, startMs, endMs);
+        } catch (err) {
+          throw new Error(
+            `${minutes(plan.missingSec)} of its ${minutes(lengthSec)} are not on the server any more, and the object storage of the logger could not be read: ${storageError(err).replace(/\.+$/, '')}. Check that the key may list and read the bucket`,
+          );
+        }
+      }
+      if (plan.missingSec > ON_DEMAND.toleranceSec) {
+        this.settle(track, broadcast, 'warning', `${label(broadcast)} was not added to RadioTools: ${minutes(plan.missingSec)} of its ${minutes(lengthSec)} are missing from the logger's recordings`);
         return 'skipped';
       }
       if (plan.bytes > RADIOTOOLS_MAX_BYTES || plan.durationSec > RADIOTOOLS_MAX_DURATION_SEC) {
@@ -421,7 +445,7 @@ export class OnDemand {
       const title = `${broadcast.title || 'Recording'} ${startText(broadcast)}`;
       try {
         audio = {
-          ...(await client.uploadAudio(title, plan.bytes, (start, end) => readCut(plan.segments, start, end, (name, from, to) => readHourFile(dir, name, from, to)))),
+          ...(await client.uploadAudio(title, plan.bytes, (start, end) => readCut(plan.segments, start, end, (name, from, to) => readHourFile(files, name, from, to)))),
           endsAt: endMs,
         };
       } catch (err) {
@@ -489,14 +513,20 @@ export async function hourFiles(dir: string, liveFile: string): Promise<HourFile
       if (recording && name !== liveFile) continue;
       const path = join(place, name);
       const info = await stat(path).catch(() => null);
-      if (info?.isFile()) files.set(name, { name, path, startMs: parsed.startedAt.getTime(), size: info.size });
+      if (info?.isFile()) files.set(name, { name, startMs: parsed.startedAt.getTime(), size: info.size, read: (start, end) => readLocal(dir, name, start, end) });
     }
   }
   return [...files.values()];
 }
 
+async function readHourFile(files: HourFile[], name: string, start: number, end: number): Promise<Uint8Array> {
+  const file = files.find((f) => f.name === name);
+  if (!file) throw new Error(`The hour file ${name} of the logger is gone`);
+  return file.read(start, end);
+}
+
 /** A file moves when its hour ends and when it is stored: look for it where it is now. */
-async function readHourFile(dir: string, name: string, start: number, end: number): Promise<Uint8Array> {
+async function readLocal(dir: string, name: string, start: number, end: number): Promise<Uint8Array> {
   for (const place of places(dir)) {
     const file = Bun.file(join(place, name));
     if (await file.exists()) return new Uint8Array(await file.slice(start, end).arrayBuffer());

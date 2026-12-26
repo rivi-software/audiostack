@@ -2,10 +2,12 @@ import { describe, expect, test } from 'bun:test';
 import {
   DEFAULT_LOGGER,
   generateStationScript,
+  loggerDayPrefixes,
   loggerObjectKey,
   newStationInput,
   normalizePrefix,
   parseLoggerFileName,
+  parseLoggerObjectKey,
   runtimeSettings,
   StationInputSchema,
   StationSchema,
@@ -59,6 +61,32 @@ describe('logger file names and object keys', () => {
     expect(key).toMatch(/^archive\/noord\/2026\/12\/19\/noord_2026-12-19_14-00-00[+-]\d{4}\.mp3$/);
     expect(loggerObjectKey('', 'noord', start, 'opus')).toStartWith('noord/2026/12/19/');
     expect(loggerObjectKey('', 'noord', start, 'opus')).toEndWith('.opus');
+  });
+});
+
+describe('finding a stored file again', () => {
+  test('reads the start time and format back from a key', () => {
+    const start = new Date('2026-12-26T07:21:37Z');
+    expect(parseLoggerObjectKey(loggerObjectKey('archive', 'noord', start, 'mp3'))).toEqual({ startedAt: start, format: 'mp3' });
+    // Written in another time zone than the server is in now, and in the hour that repeats in autumn.
+    expect(parseLoggerObjectKey('noord/2026/12/26/noord_2026-12-26_08-21-37+0100.mp3')).toEqual({ startedAt: start, format: 'mp3' });
+    expect(parseLoggerObjectKey('noord/2026/10/25/noord_2026-10-25_02-00-00+0200.flac')?.startedAt.toISOString()).toBe('2026-10-25T00:00:00.000Z');
+    expect(parseLoggerObjectKey('noord/2026/10/25/noord_2026-10-25_02-00-00+0100.flac')?.startedAt.toISOString()).toBe('2026-10-25T01:00:00.000Z');
+    expect(parseLoggerObjectKey('noord/2026/10/24/noord_2026-10-24_20-00-00-0330.mp3')?.startedAt.toISOString()).toBe('2026-10-24T23:30:00.000Z');
+  });
+
+  test('knows what is not a file of the logger', () => {
+    for (const key of ['noord/2026/12/26/', 'noord/2026/12/26/notes.txt', 'noord/2026/12/26/noord_2026-12-26_08-21-37+0100.wav', 'noord/2026/12/26/noord_2026-13-46_08-21-37+0100.mp3', '1797687871.mp3']) {
+      expect(parseLoggerObjectKey(key)).toBeNull();
+    }
+  });
+
+  test('names the folders of the days a period touches', () => {
+    const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime();
+    expect(loggerDayPrefixes('archive', 'noord', at(26, 9, 30), at(26, 11, 30))).toEqual(['archive/noord/2026/12/26/']);
+    // The file that holds the start may have been opened up to an hour before it.
+    expect(loggerDayPrefixes('', 'noord', at(26, 0, 30), at(26, 2))).toEqual(['noord/2026/12/25/', 'noord/2026/12/26/']);
+    expect(loggerDayPrefixes('', 'noord', at(26, 23, 30), at(27, 0, 10))).toEqual(['noord/2026/12/26/', 'noord/2026/12/27/']);
   });
 });
 

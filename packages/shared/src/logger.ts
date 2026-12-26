@@ -41,6 +41,11 @@ export function normalizePrefix(prefix: string): string {
   return trimmed === '' ? '' : `${trimmed}/`;
 }
 
+/** Folder of the files that started on the local day of `date`: `<prefix><station>/2026/12/19/`. */
+function dayPrefix(prefix: string, slug: string, date: Date): string {
+  return `${normalizePrefix(prefix)}${slug}/${date.getFullYear()}/${pad(date.getMonth() + 1)}/${pad(date.getDate())}/`;
+}
+
 /**
  * Object key of a logger file, in local time:
  * `<prefix><station>/2026/12/19/<station>_2026-12-19_14-00-00+0100.mp3`.
@@ -50,8 +55,31 @@ export function loggerObjectKey(prefix: string, slug: string, startedAt: Date, f
   const d = startedAt;
   const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   const time = `${pad(d.getHours())}-${pad(d.getMinutes())}-${pad(d.getSeconds())}`;
-  const folder = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
-  return `${normalizePrefix(prefix)}${slug}/${folder}/${slug}_${day}_${time}${utcOffset(d)}.${LOGGER_FILE_INFO[format].ext}`;
+  return `${dayPrefix(prefix, slug, d)}${slug}_${day}_${time}${utcOffset(d)}.${LOGGER_FILE_INFO[format].ext}`;
+}
+
+/** What `loggerObjectKey` put in a key: when the file started, and its format. Null for anything else in the bucket. */
+export function parseLoggerObjectKey(key: string): { startedAt: Date; format: LoggerFormat } | null {
+  const match = /_(\d{4}-\d{2}-\d{2})_(\d{2})-(\d{2})-(\d{2})([+-]\d{2})(\d{2})\.([a-z0-9]+)$/.exec(key);
+  if (!match) return null;
+  const [, day, hours, minutes, seconds, offsetHours, offsetMinutes, ext] = match;
+  const startedAt = new Date(`${day}T${hours}:${minutes}:${seconds}${offsetHours}:${offsetMinutes}`);
+  const format = LOGGER_FORMATS.find((f) => LOGGER_FILE_INFO[f].ext === ext);
+  if (!format || Number.isNaN(startedAt.getTime())) return null;
+  return { startedAt, format };
+}
+
+/**
+ * The folders of the files that can hold audio from `startMs` to `endMs`: one
+ * per local day, from an hour before the start, because the file that holds
+ * the start may have been opened that long before it.
+ */
+export function loggerDayPrefixes(prefix: string, slug: string, startMs: number, endMs: number): string[] {
+  const hour = 3600_000;
+  const prefixes = new Set<string>();
+  for (let at = startMs - hour; at < endMs; at += hour) prefixes.add(dayPrefix(prefix, slug, new Date(at)));
+  prefixes.add(dayPrefix(prefix, slug, new Date(endMs)));
+  return [...prefixes];
 }
 
 /** Options for Bun's S3 client. Kept free of Bun types so the dashboard can import this module. */
