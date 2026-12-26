@@ -205,6 +205,8 @@ const server = Bun.serve({
     seen.push(entry);
     const special = respond(entry, req);
     if (special) return special;
+    // As RadioTools does, before it looks at the token.
+    if (req.method !== 'GET' && req.headers.get('origin') !== url.origin) return refuse(403, 'FORBIDDEN', 'Station access denied.');
     if (entry.auth !== `Bearer ${TOKEN}`) return refuse(403, 'FORBIDDEN', 'Forbidden');
     const media = `/api/media/stations/${STATION}/uploads`;
     const plan = `/api/v1/management/stations/${STATION}/planning`;

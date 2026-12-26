@@ -209,6 +209,8 @@ export class RadioToolsClient {
   /** One request. Returns the JSON of a 2xx answer; throws RadioToolsError for anything else. */
   private async request(method: string, url: string, body?: { json: unknown } | { bytes: Uint8Array<ArrayBuffer> }, timeoutMs = this.timeoutMs): Promise<unknown> {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.token}`, Accept: 'application/json', 'User-Agent': 'AudioStack' };
+    // RadioTools refuses a write that does not name its own origin with a 403, before it looks at the token.
+    if (method !== 'GET') headers.Origin = new URL(url).origin;
     let payload: string | Uint8Array<ArrayBuffer> | undefined;
     if (body && 'json' in body) {
       headers['Content-Type'] = 'application/json';
