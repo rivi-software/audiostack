@@ -68,11 +68,13 @@ sudo deploy/install.sh --stream-domain stream.example.com
 
 The installer:
 
-1. installs Docker Engine with the Compose and Buildx plugins, from Docker's repository where Docker has one for your distribution, and from the distribution's own packages otherwise,
+1. installs Docker Engine with the Compose plugin, from Docker's repository where Docker has one for your distribution, and from the distribution's own packages otherwise,
 2. opens the ports in firewalld or ufw, if one of them is running,
 3. raises the UDP buffer limits that SRT needs,
 4. writes `.env` with generated secrets,
-5. builds the images and starts everything.
+5. pulls the prebuilt images from `ghcr.io/rivi-software/audiostack` and starts everything.
+
+The prebuilt images are for x86_64. On other machines, such as a Raspberry Pi, the installer builds the images on the server, which takes a few minutes. `--build` does that on x86_64 too, for example to run your own changes.
 
 At the end it prints the address of the dashboard and a **first-run link**. That link carries the setup code. Open it to create the admin account. Without the code nobody can create that account, so a stranger who finds the address first cannot claim the dashboard.
 
@@ -198,19 +200,21 @@ All commands run in the installation directory.
 ```bash
 sudo docker compose ps                  # state of the five services
 sudo docker compose logs -f engine      # Liquidsoap output of every station
-sudo git pull && sudo docker compose up -d --build   # update to the latest code
+sudo git pull && sudo docker compose pull && sudo docker compose up -d   # update
 sudo docker compose restart server      # restart the dashboard; audio keeps running
 sudo docker compose down                # stop everything: every station goes off air
 ```
 
-**Prebuilt images.** By default the server builds its own images, which takes a few minutes on a small machine. CI publishes every tested build of `main` and every release to `ghcr.io/rivi-software/audiostack`, publicly. To use those instead of building, add two lines to `.env`:
+**Prebuilt images.** CI publishes every tested build of `main` and every release to `ghcr.io/rivi-software/audiostack`. Two lines in `.env` say which ones the server runs:
 
 ```bash
 AUDIOSTACK_REGISTRY=ghcr.io/rivi-software/audiostack
 AUDIOSTACK_VERSION=v1.2.0        # or main, latest, sha-<12 characters of the commit>
 ```
 
-Then update with `sudo git pull && sudo docker compose pull && sudo docker compose up -d`.
+The installer writes them: `main`, or the release when a release tag is checked out. It keeps values that are already there.
+
+**Building on the server.** Without those two lines, the server builds its own images and updates with `sudo git pull && sudo docker compose up -d --build`. Run `sudo deploy/install.sh --build` to switch to building. An installation that builds on x86_64 switches to the prebuilt images when you run the installer again without `--build`.
 
 **Update from the dashboard** under **Settings → Updates**. Pick a version (`main`, `latest` or a release), press **Check**, and the page lists the services that installing it would restart, and what listeners notice. Nothing restarts until you press **Install**. The update then:
 
@@ -366,7 +370,7 @@ A tag with a suffix, such as `v1.2.0-rc.1`, gives a pre-release. If a run fails 
 
 Good to know:
 
-- The release does not touch a running server. Update it from the dashboard (Settings → Updates), or by hand: check out the new tag (`sudo git fetch --tags && sudo git checkout v1.2.0`) and run `sudo docker compose up -d --build`, or, with [prebuilt images](#running-it), set `AUDIOSTACK_VERSION=v1.2.0` in `.env` and run `sudo docker compose pull && sudo docker compose up -d`.
+- The release does not touch a running server. Update it from the dashboard (Settings → Updates), or by hand: check out the new tag (`sudo git fetch --tags && sudo git checkout v1.2.0`), set `AUDIOSTACK_VERSION=v1.2.0` in `.env` and run `sudo docker compose pull && sudo docker compose up -d`. A server that [builds its own images](#running-it) runs `sudo docker compose up -d --build` after the checkout instead.
 - The installer is not signed, so Windows shows a warning before it starts. Signing needs a code signing certificate.
 - The ffmpeg inside the installer is fixed in [client/installer/ffmpeg.env](client/installer/ffmpeg.env). A new ffmpeg is a change to that file.
 

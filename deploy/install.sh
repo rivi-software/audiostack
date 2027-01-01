@@ -11,8 +11,8 @@
 #   sudo deploy/install.sh
 #
 # It installs Docker Engine with the Compose plugin, opens the firewall,
-# raises the UDP buffer limits SRT needs, creates .env and starts the stack.
-# Every step is safe to repeat.
+# raises the UDP buffer limits SRT needs, creates .env, pulls the prebuilt
+# images from ghcr.io and starts the stack. Every step is safe to repeat.
 #
 # Options:
 #   --stream-domain NAME   host name for streams (asked when missing)
@@ -20,7 +20,10 @@
 #                          stream host name at port 8443)
 #   --email ADDRESS        contact address for the certificate authority
 #   --tls MODE             letsencrypt (default) or internal (self-signed)
-#   --no-start             prepare everything, but do not build or start
+#   --build                build the images on this server instead of pulling
+#                          them (always so on anything but x86_64, which is
+#                          all the prebuilt images are for)
+#   --no-start             prepare everything, but do not pull, build or start
 #   --skip-docker          do not install Docker (it is already there)
 #   --skip-firewall        do not touch firewalld or ufw
 #
@@ -31,6 +34,7 @@ STREAM_DOMAIN_ARG=""
 ADMIN_DOMAIN_ARG=""
 EMAIL_ARG=""
 TLS_ARG=""
+BUILD=0
 START=1
 INSTALL_DOCKER=1
 CONFIGURE_FIREWALL=1
@@ -45,10 +49,11 @@ while [ $# -gt 0 ]; do
         --tls) TLS_ARG=$2 ;;
       esac
       shift 2 ;;
+    --build) BUILD=1; shift ;;
     --no-start) START=0; shift ;;
     --skip-docker) INSTALL_DOCKER=0; shift ;;
     --skip-firewall) CONFIGURE_FIREWALL=0; shift ;;
-    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -94,6 +99,36 @@ detect_family() {
   esac
 }
 FAMILY=$(detect_family)
+
+env_value() { [ ! -f .env ] || sed -n "s/^$1=//p" .env | tail -n 1; }
+
+# --- Prebuilt images or building -----------------------------------------------
+# REGISTRY and VERSION go into .env. A registry or version that is already
+# there is kept, except with --build, which empties both.
+REGISTRY="" VERSION=""
+if [ "$BUILD" -eq 0 ]; then
+  REGISTRY=$(env_value AUDIOSTACK_REGISTRY)
+  VERSION=$(env_value AUDIOSTACK_VERSION)
+  if [ -z "$REGISTRY" ]; then
+    case "$(uname -m)" in
+      x86_64|amd64) REGISTRY=ghcr.io/rivi-software/audiostack ;;
+      *)
+        say "There are no prebuilt images for $(uname -m): they will be built on this server"
+        BUILD=1 VERSION="" ;;
+    esac
+  fi
+fi
+if [ "$BUILD" -eq 0 ]; then
+  case "$VERSION" in
+    ""|local)
+      VERSION=main
+      # A checked out release tag gets the images of that release, so that they
+      # match its docker-compose.yml.
+      if have git && ! git symbolic-ref -q HEAD >/dev/null 2>&1; then
+        VERSION=$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null) || VERSION=main
+      fi ;;
+  esac
+fi
 
 has_systemd() { [ -d /run/systemd/system ]; }
 has_openrc() { have rc-service && [ -d /run/openrc ]; }
@@ -221,7 +256,7 @@ buildx_arch() {
 }
 
 # Fills in the Compose and Buildx plugins from Docker's GitHub releases when
-# the distribution does not package them. "docker compose build" needs Buildx.
+# the distribution does not package them. Only building the images needs Buildx.
 PLUGIN_DIR=/usr/local/lib/docker/cli-plugins
 
 # Compose builds through Buildx and refuses Buildx older than 0.17.
@@ -232,6 +267,7 @@ buildx_recent() {
   case "$major$minor" in ''|*[!0-9]*) return 1 ;; esac
   [ "$major" -gt 0 ] || [ "$minor" -ge 17 ]
 }
+buildx_ok() { [ "$BUILD" -eq 0 ] || buildx_recent; }
 
 ensure_plugins() {
   if ! docker compose version >/dev/null 2>&1; then
@@ -243,7 +279,7 @@ ensure_plugins() {
     chmod 0755 "$PLUGIN_DIR/docker-compose.tmp"
     mv "$PLUGIN_DIR/docker-compose.tmp" "$PLUGIN_DIR/docker-compose"
   fi
-  if ! buildx_recent; then
+  if ! buildx_ok; then
     arch=$(buildx_arch) || { warn "No Docker Buildx build for $(uname -m); building the images may fail."; return 0; }
     say "Installing the Docker Buildx plugin from GitHub"
     ensure_curl
@@ -269,7 +305,7 @@ start_docker_service() {
 }
 
 if [ "$INSTALL_DOCKER" -eq 1 ]; then
-  if real_docker && docker compose version >/dev/null 2>&1 && buildx_recent; then
+  if real_docker && docker compose version >/dev/null 2>&1 && buildx_ok; then
     say "Docker with the Compose plugin is already installed: $(docker --version)"
   else
     if have docker && ! real_docker; then
@@ -303,9 +339,8 @@ set --
 [ -z "$ADMIN_DOMAIN_ARG" ] || set -- "$@" --admin-domain "$ADMIN_DOMAIN_ARG"
 [ -z "$EMAIL_ARG" ] || set -- "$@" --email "$EMAIL_ARG"
 [ -z "$TLS_ARG" ] || set -- "$@" --tls "$TLS_ARG"
-sh scripts/setup.sh "$@"
+sh scripts/setup.sh "$@" --registry "$REGISTRY" --version "$VERSION"
 
-env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
 SRT_MIN=$(env_value SRT_PORT_MIN); SRT_MIN=${SRT_MIN:-9000}
 SRT_MAX=$(env_value SRT_PORT_MAX); SRT_MAX=${SRT_MAX:-9019}
 HTTP_PORT=80
@@ -391,11 +426,22 @@ fi
 
 # --- Start ---------------------------------------------------------------------------
 if [ "$START" -eq 1 ]; then
-  say "Building the images (this takes a few minutes the first time)"
-  docker compose build
+  if [ "$BUILD" -eq 1 ]; then
+    say "Building the images (this takes a few minutes the first time)"
+    docker compose build
+  else
+    say "Pulling the images of version $VERSION from $REGISTRY"
+    docker compose pull || die "The images could not be pulled. Try again later, or run this script with --build to build them on this server."
+  fi
   say "Starting AudioStack"
-  docker compose up -d
+  docker compose up -d --no-build
   docker compose ps
+fi
+
+if [ "$BUILD" -eq 1 ]; then
+  UPDATE="git pull && docker compose up -d --build"
+else
+  UPDATE="git pull && docker compose pull && docker compose up -d"
 fi
 
 cat <<EOF
@@ -410,6 +456,6 @@ AudioStack is installed in $(pwd).
 
   Status:     docker compose ps
   Logs:       docker compose logs -f engine
-  Update:     git pull && docker compose up -d --build   (or with prebuilt images: see README)
+  Update:     in the dashboard (Settings, Updates), or: ${UPDATE}
   Stop:       docker compose down        (this takes every station off air)
 EOF
