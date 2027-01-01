@@ -5,6 +5,9 @@
 #   scripts/setup.sh
 #   scripts/setup.sh --stream-domain stream.example.com [--admin-domain admin.example.com] [--email you@example.com] [--tls internal]
 #
+# --registry NAME --version TAG: use prebuilt images instead of building them.
+# Empty values go back to building.
+#
 # Without an admin domain the dashboard is served on the stream domain at port 8443.
 set -eu
 cd "$(dirname "$0")/.."
@@ -13,13 +16,17 @@ STREAM_DOMAIN_ARG=""
 ADMIN_DOMAIN_ARG=""
 EMAIL_ARG=""
 TLS_ARG=""
+REGISTRY_ARG="" REGISTRY_GIVEN=0
+VERSION_ARG="" VERSION_GIVEN=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --stream-domain) STREAM_DOMAIN_ARG=$2; shift 2 ;;
     --admin-domain) ADMIN_DOMAIN_ARG=$2; shift 2 ;;
     --email) EMAIL_ARG=$2; shift 2 ;;
     --tls) TLS_ARG=$2; shift 2 ;;
-    -h|--help) sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --registry) REGISTRY_ARG=$2 REGISTRY_GIVEN=1; shift 2 ;;
+    --version) VERSION_ARG=$2 VERSION_GIVEN=1; shift 2 ;;
+    -h|--help) sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -85,6 +92,8 @@ ask STREAM_DOMAIN "Host name for streams (e.g. stream.example.com)" "$STREAM_DOM
 ask ADMIN_DOMAIN "Host name for the dashboard (empty: use the stream host name at port 8443)" "$ADMIN_DOMAIN_ARG"
 ask ACME_EMAIL "E-mail address for the certificate authority (optional)" "$EMAIL_ARG"
 [ -n "$TLS_ARG" ] && put TLS_MODE "$TLS_ARG"
+[ "$REGISTRY_GIVEN" -eq 0 ] || put AUDIOSTACK_REGISTRY "$REGISTRY_ARG"
+[ "$VERSION_GIVEN" -eq 0 ] || put AUDIOSTACK_VERSION "$VERSION_ARG"
 
 for key in ENGINE_TOKEN UPDATER_TOKEN ICECAST_SOURCE_PASSWORD ICECAST_ADMIN_PASSWORD ICECAST_RELAY_PASSWORD; do
   [ -n "$(get "$key")" ] || put "$key" "$(secret)"
@@ -113,4 +122,8 @@ echo "  Streams:    https://$stream  (and http://$stream for players without TLS
 echo "  Dashboard:  $dashboard"
 echo "  First run:  $dashboard/?setup=$(get SETUP_CODE)"
 echo "  HTTPS:      $(get TLS_MODE)"
-echo "Next: docker compose up -d --build"
+if [ -n "$(get AUDIOSTACK_REGISTRY)" ]; then
+  echo "Next: docker compose pull && docker compose up -d"
+else
+  echo "Next: docker compose up -d --build"
+fi

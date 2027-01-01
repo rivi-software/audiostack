@@ -4,6 +4,8 @@
 #   scripts/setup.sh          create .env (secrets, domain names)
 #   docker compose up -d --build
 #
+# deploy/install.sh does both, with prebuilt images instead of --build.
+#
 # Public ports: 80 and 443 (streams, and the dashboard when it has its own
 # host name), 8443 (the dashboard otherwise) and one UDP port per SRT input.
 # Linux only: the proxy uses the host's network.
